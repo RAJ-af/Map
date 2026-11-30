@@ -10,6 +10,15 @@ import nightUrl from "@/assets/earth_night.jpg";
 import specUrl from "@/assets/earth_spec.jpg";
 import cloudUrl from "@/assets/earth_clouds.jpg";
 import moonUrl from "@/assets/moon.jpg";
+import jupiterTex from "@/assets/tex_jupiter.jpg";
+import saturnTex from "@/assets/tex_saturn.jpg";
+import saturnRingTex from "@/assets/tex_saturnring.png";
+import marsTex from "@/assets/tex_mars.jpg";
+import mercuryTex from "@/assets/tex_mercury.jpg";
+import uranusTex from "@/assets/tex_uranus.jpg";
+import venusTex from "@/assets/tex_venus.jpg";
+import neptuneTex from "@/assets/tex_neptune.jpg";
+import plutoTex from "@/assets/tex_pluto.jpg";
 import {
   AU_UNITS,
   EARTH_R,
@@ -255,9 +264,10 @@ void main(){
 
 /* --- planets --- */
 const PLANET_VERT = /* glsl */ `
-varying vec3 vP; varying vec3 vNW; varying vec3 vPW;
+varying vec3 vP; varying vec3 vNW; varying vec3 vPW; varying vec2 vUv;
 void main(){
   vP=normalize(position);
+  vUv=uv;
   vNW=normalize(mat3(modelMatrix)*normal);
   vec4 wp=modelMatrix*vec4(position,1.0); vPW=wp.xyz;
   gl_Position=projectionMatrix*viewMatrix*wp;
@@ -267,7 +277,8 @@ const PLANET_FRAG = /* glsl */ `
 uniform vec3 uSun; uniform float uTime; uniform vec3 uA; uniform vec3 uB; uniform vec3 uC;
 uniform float uSeed; uniform float uKind; uniform float uSpot; uniform float uCaps; uniform float uSwirl;
 uniform vec3 uRim; uniform float uLimb; uniform float uGloss;
-varying vec3 vP; varying vec3 vNW; varying vec3 vPW;
+uniform sampler2D uMap; uniform float uUseMap; uniform float uFlux;
+varying vec3 vP; varying vec3 vNW; varying vec3 vPW; varying vec2 vUv;
 ${NOISE_GLSL}
 void main(){
   vec3 p = normalize(vP);
@@ -278,8 +289,13 @@ void main(){
   vec3 V = normalize(cameraPosition - vPW);
   float ndl = dot(N,L);
   float ndv = max(dot(N,V),0.0);
-  vec3 col = uA;
-  if(uKind < 0.5){ // rocky
+  vec3 col;
+  if(uUseMap > 0.5){
+    // real NASA texture map with a subtle saturation lift
+    vec3 tc = texture2D(uMap, vUv).rgb;
+    float g = dot(tc, vec3(0.299,0.587,0.114));
+    col = mix(vec3(g), tc, 1.25);
+  } else if(uKind < 0.5){ // rocky
     float m = fbm(p*5.0 + uSeed*7.0);
     col = mix(uA, uB, smoothstep(0.3, 0.72, m));
     col = mix(col, uC, smoothstep(0.62, 0.88, fbm(p*9.0 + uSeed*13.0))*0.65);
@@ -309,11 +325,11 @@ void main(){
     col = mix(uA, uB, m);
     col = mix(col, uC, smoothstep(0.5, 0.78, fbm(p*7.0 - uSeed))*0.75);
   }
-  if(uSwirl > 0.5){ // venus cloud deck
+  if(uUseMap < 0.5 && uSwirl > 0.5){ // venus cloud deck
     float sw = fbm(p*3.0 + vec3(uTime*0.008, 0.0, 0.0) + fbm(p*4.0)*1.6);
     col = mix(uA*0.7, uC, 0.25+0.75*sw);
   }
-  if(uSpot > 0.5){ // great red spot with turbulent swirl + halo ring
+  if(uUseMap < 0.5 && uSpot > 0.5){ // great red spot with turbulent swirl + halo ring
     vec2 sp = vec2(1.9, -0.38);
     vec2 d = vec2(atan(sin(lon-sp.x), cos(lon-sp.x))*cos(lat), lat-sp.y);
     float r = length(d*vec2(1.0, 2.3));
@@ -323,23 +339,23 @@ void main(){
     float ring = smoothstep(0.32,0.26,r) - smoothstep(0.2,0.14,r);
     col += vec3(0.95,0.6,0.3)*ring*0.5;
   }
-  if(uCaps > 0.5){ // polar ice caps
+  if(uUseMap < 0.5 && uCaps > 0.5){ // polar ice caps
     float cap = smoothstep(0.72, 0.9, abs(p.y) + fbm(p*6.0)*0.08);
     col = mix(col, vec3(0.95,0.96,0.98), cap);
   }
-  // lighting: wrapped diffuse for a soft cinematic terminator, lifted ambient
-  float wrap = 0.3;
+  // realistic lighting: wrapped diffuse, inverse-flux dimming with distance
+  float wrap = 0.22;
   float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
-  diff = pow(diff, 1.25);
-  vec3 lit = col * (0.055 + 1.45*diff);
+  diff = pow(diff, 1.3);
+  vec3 lit = col * (0.03 + 1.6*diff*uFlux);
   // specular sheen (icy / thick-atmo worlds)
   vec3 R = reflect(-L, N);
-  lit += vec3(1.0,0.96,0.9) * pow(max(dot(R,V),0.0), 42.0) * uGloss * diff;
+  lit += vec3(1.0,0.96,0.9) * pow(max(dot(R,V),0.0), 42.0) * uGloss * diff * uFlux;
   // limb darkening (gas/ice spheres read round & deep)
-  lit *= mix(1.0, 0.6 + 0.4*ndv, uLimb);
+  lit *= mix(1.0, 0.62 + 0.38*ndv, uLimb);
   // atmospheric rim glow
   float fres = pow(1.0-ndv, 2.4);
-  lit += uRim * fres * (0.4 + 0.8*diff);
+  lit += uRim * fres * (0.35 + 0.8*diff) * mix(0.45, 1.0, uFlux);
   gl_FragColor = vec4(lit, 1.0);
 }
 `;
@@ -347,6 +363,22 @@ void main(){
 const SATRING_VERT = /* glsl */ `
 varying vec2 vP; varying vec3 vNW; varying vec3 vPW;
 void main(){ vP=position.xy; vNW=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.0); vPW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }
+`;
+const SATRING_TEX_VERT = /* glsl */ `
+varying vec2 vUv; varying vec3 vNW; varying vec3 vPW;
+void main(){ vUv=uv; vNW=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.0); vPW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }
+`;
+const SATRING_TEX_FRAG = /* glsl */ `
+uniform sampler2D uMap; uniform vec3 uSun; uniform float uAlpha;
+varying vec2 vUv; varying vec3 vNW; varying vec3 vPW;
+void main(){
+  vec4 tc = texture2D(uMap, vUv);
+  vec3 N = normalize(vNW);
+  vec3 L = normalize(uSun - vPW);
+  float bright = 0.3 + 0.95*abs(dot(N,L));
+  vec3 col = tc.rgb * bright * 1.2;
+  gl_FragColor = vec4(col, tc.a * uAlpha);
+}
 `;
 const SATRING_FRAG = /* glsl */ `
 uniform vec3 uSun; uniform float uInner; uniform float uOuter; uniform float uSeed; uniform float uAlpha; uniform vec3 uTint;
@@ -470,6 +502,18 @@ function circlePts(r: number, n = 128) {
   return a;
 }
 
+/* real NASA-derived equirectangular maps (Solar System Scope CC-BY set) */
+const PLANET_TEX: Record<string, string> = {
+  mercury: mercuryTex,
+  venus: venusTex,
+  mars: marsTex,
+  jupiter: jupiterTex,
+  saturn: saturnTex,
+  uranus: uranusTex,
+  neptune: neptuneTex,
+  pluto: plutoTex,
+};
+
 /* -------------------------------- component --------------------------------- */
 
 export default function SolarScene(props: Props) {
@@ -546,7 +590,7 @@ export default function SolarScene(props: Props) {
     const moonMap = tex(moonUrl, true);
 
     /* ---- lights ---- */
-    scene.add(new THREE.AmbientLight(0x8fa4d0, 0.28));
+    scene.add(new THREE.AmbientLight(0x8fa4d0, 0.1));
     const sunLight = new THREE.PointLight(0xfff1dc, 4.2, 0, 0);
     scene.add(sunLight);
     const uSun = { value: new THREE.Vector3(0, 0, 0) };
@@ -866,6 +910,8 @@ export default function SolarScene(props: Props) {
       const tiltG = new THREE.Group();
       tiltG.rotation.z = -(def.tilt * Math.PI) / 180;
       group.add(tiltG);
+      const texDef = PLANET_TEX[def.id];
+      const texMap = texDef ? tex(texDef, true) : null;
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           uSun,
@@ -875,9 +921,9 @@ export default function SolarScene(props: Props) {
           uC: { value: new THREE.Color(def.colC) },
           uSeed: { value: (Math.abs(def.a * 137.5)) % 10 },
           uKind: { value: def.kind === "rock" ? 0 : def.kind === "gas" ? 1 : def.kind === "ice" ? 2 : 3 },
-          uSpot: { value: def.spot ? 1 : 0 },
-          uCaps: { value: def.caps ? 1 : 0 },
-          uSwirl: { value: def.swirl ? 1 : 0 },
+          uSpot: { value: texMap ? 0 : def.spot ? 1 : 0 },
+          uCaps: { value: texMap ? 0 : def.caps ? 1 : 0 },
+          uSwirl: { value: texMap ? 0 : def.swirl ? 1 : 0 },
           uRim: {
             value: new THREE.Color(def.colC).multiplyScalar(
               def.kind === "gas" ? 0.4 : def.kind === "ice" ? 0.65 : def.id === "venus" ? 0.9 : def.id === "mars" ? 0.5 : def.kind === "dwarf" ? 0.22 : 0.3
@@ -885,6 +931,9 @@ export default function SolarScene(props: Props) {
           },
           uLimb: { value: def.kind === "gas" ? 0.85 : def.kind === "ice" ? 0.5 : def.kind === "dwarf" ? 0.2 : 0.25 },
           uGloss: { value: def.kind === "gas" ? 0.12 : def.kind === "ice" ? 0.3 : def.id === "venus" ? 0.3 : def.kind === "dwarf" ? 0.15 : 0.05 },
+          uMap: { value: texMap },
+          uUseMap: { value: texMap ? 1 : 0 },
+          uFlux: { value: 1 },
         },
         vertexShader: PLANET_VERT,
         fragmentShader: `#define OCT ${q.oct}\n${PLANET_FRAG}`,
@@ -896,25 +945,49 @@ export default function SolarScene(props: Props) {
       planetById.set(def.id, po);
 
       if (def.ring) {
-        const ringGeo = new THREE.RingGeometry(def.ring.inner * def.radius, def.ring.outer * def.radius, 96, 1);
-        const ringMat = new THREE.ShaderMaterial({
-          uniforms: {
-            uSun,
-            uInner: { value: def.ring.inner * def.radius },
-            uOuter: { value: def.ring.outer * def.radius },
-            uSeed: { value: def.id === "saturn" ? 3.7 : 8.1 },
-            uAlpha: { value: def.ring.alpha },
-            uTint: { value: new THREE.Color(def.ring.tint) },
-          },
-          vertexShader: SATRING_VERT,
-          fragmentShader: `#define OCT 4\n${SATRING_FRAG}`,
-          transparent: true,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.rotation.x = -Math.PI / 2;
-        tiltG.add(ring);
+        const ringGeo = new THREE.RingGeometry(def.ring.inner * def.radius, def.ring.outer * def.radius, 128, 1);
+        if (def.id === "saturn") {
+          // real ring strip texture: u = radial position
+          const pos = ringGeo.attributes.position;
+          const uv = ringGeo.attributes.uv;
+          const inner = def.ring.inner * def.radius;
+          const span = (def.ring.outer - def.ring.inner) * def.radius;
+          for (let i = 0; i < pos.count; i++) {
+            const r = Math.hypot(pos.getX(i), pos.getY(i));
+            uv.setXY(i, (r - inner) / span, 0.5);
+          }
+          const ringTex = tex(saturnRingTex, true);
+          const ringMat = new THREE.ShaderMaterial({
+            uniforms: { uSun, uMap: { value: ringTex }, uAlpha: { value: 1.0 } },
+            vertexShader: SATRING_TEX_VERT,
+            fragmentShader: SATRING_TEX_FRAG,
+            transparent: true,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.rotation.x = -Math.PI / 2;
+          tiltG.add(ring);
+        } else {
+          const ringMat = new THREE.ShaderMaterial({
+            uniforms: {
+              uSun,
+              uInner: { value: def.ring.inner * def.radius },
+              uOuter: { value: def.ring.outer * def.radius },
+              uSeed: { value: 8.1 },
+              uAlpha: { value: def.ring.alpha },
+              uTint: { value: new THREE.Color(def.ring.tint) },
+            },
+            vertexShader: SATRING_VERT,
+            fragmentShader: `#define OCT 4\n${SATRING_FRAG}`,
+            transparent: true,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.rotation.x = -Math.PI / 2;
+          tiltG.add(ring);
+        }
       }
     }
     for (const mdef of MOONS) {
@@ -1183,6 +1256,9 @@ export default function SolarScene(props: Props) {
         keplerPos(po.def, days, tmpV3);
         po.group.position.set(tmpV3[0], tmpV3[1], tmpV3[2]);
         if (po.def.kind !== "earth-special") po.mesh.rotation.y = (days * TAU) / po.def.spin;
+        // inverse-square-ish solar flux: outer planets genuinely dimmer
+        const au = Math.hypot(tmpV3[0], tmpV3[1], tmpV3[2]) / AU_UNITS;
+        (po.mesh.material as THREE.ShaderMaterial).uniforms.uFlux.value = Math.min(1.3, Math.max(0.32, Math.pow(1 / au, 0.42)));
         for (const mo of po.moons) {
           const a = mo.phase + (TAU * days) / mo.def.period;
           mo.mesh.position.set(Math.cos(a) * mo.def.dist, 0, -Math.sin(a) * mo.def.dist);
