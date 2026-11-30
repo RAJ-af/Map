@@ -1,9 +1,9 @@
 name: Deploy Zeta-Legacy Map to GitHub Pages
 
 on:
-  push:
-    branches: ["**"]
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
