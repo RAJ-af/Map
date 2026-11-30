@@ -67,8 +67,8 @@ interface Props {
 
 const QUALITY = {
   low: { seg: 40, sunSeg: 32, pseg: 24, stars: 3200, bright: 130, swarm: 520, planes: 12, rings: 2, stations: 4, scan: false, tube: 110, belt: 1100, kuiper: 600, orbitSeg: 128, oct: 3, pr: 1, aa: false, clouds: false, std: false, bloom: false, bloomStr: 0 },
-  med: { seg: 64, sunSeg: 48, pseg: 40, stars: 7000, bright: 360, swarm: 1400, planes: 16, rings: 3, stations: 6, scan: true, tube: 160, belt: 2400, kuiper: 1500, orbitSeg: 200, oct: 4, pr: 1.5, aa: true, clouds: true, std: true, bloom: true, bloomStr: 0.75 },
-  high: { seg: 96, sunSeg: 64, pseg: 64, stars: 13000, bright: 700, swarm: 3200, planes: 20, rings: 4, stations: 8, scan: true, tube: 220, belt: 4400, kuiper: 3000, orbitSeg: 256, oct: 5, pr: 2, aa: true, clouds: true, std: true, bloom: true, bloomStr: 0.95 },
+  med: { seg: 64, sunSeg: 48, pseg: 40, stars: 7000, bright: 360, swarm: 1400, planes: 16, rings: 3, stations: 6, scan: true, tube: 160, belt: 2400, kuiper: 1500, orbitSeg: 200, oct: 4, pr: 1.5, aa: true, clouds: true, std: true, bloom: true, bloomStr: 0.45 },
+  high: { seg: 96, sunSeg: 64, pseg: 64, stars: 13000, bright: 700, swarm: 3200, planes: 20, rings: 4, stations: 8, scan: true, tube: 220, belt: 4400, kuiper: 3000, orbitSeg: 256, oct: 5, pr: 2, aa: true, clouds: true, std: true, bloom: true, bloomStr: 0.6 },
 } as const;
 
 const FOCUS_SPECIAL: Record<string, { dist: number; min: number }> = {
@@ -138,15 +138,15 @@ void main(){
   vec3 day=texture2D(dayMap,vUv).rgb; vec3 night=texture2D(nightMap,vUv).rgb;
   float ocean=texture2D(specMap,vUv).r; float cl=texture2D(cloudMap,vUv).r;
   float lit=smoothstep(-0.07,0.2,ndl);
-  vec3 dayCol=day*(0.05+1.08*max(ndl,0.0));
+  vec3 dayCol=day*(0.02+1.02*max(ndl,0.0));
   vec3 H=normalize(L+V);
   dayCol += vec3(1.0,0.95,0.85)*pow(max(dot(N,H),0.0),80.0)*ocean*0.9*step(0.0,ndl);
-  vec3 nightCol = night*vec3(1.7,1.35,0.9) + day*0.012;
+  vec3 nightCol = night*vec3(1.15,0.95,0.7) + day*0.004;
   vec3 col = mix(nightCol, dayCol, lit);
-  if(uCloudMix>0.5){ col = mix(col, vec3(0.03+max(ndl,0.0)*1.05), clamp(cl*1.5,0.0,1.0)*0.85); }
+  if(uCloudMix>0.5){ col = mix(col, vec3(0.02+max(ndl,0.0)*1.0), clamp(cl*1.5,0.0,1.0)*0.85); }
   float fres = pow(1.0-max(dot(N,V),0.0),3.0);
-  col += vec3(0.22,0.52,1.0)*fres*smoothstep(-0.35,0.35,ndl)*0.95;
-  col += vec3(1.0,0.45,0.15)*exp(-pow(ndl/0.12,2.0))*fres*0.9;
+  col += vec3(0.22,0.52,1.0)*fres*smoothstep(-0.35,0.35,ndl)*0.6;
+  col += vec3(1.0,0.45,0.15)*exp(-pow(ndl/0.12,2.0))*fres*0.7;
   gl_FragColor=vec4(col,1.0);
 }
 `;
@@ -170,7 +170,7 @@ uniform vec3 uSun; varying vec3 vNV; varying vec3 vNW; varying vec3 vPW;
 void main(){
   float i=pow(max(0.64-dot(vNV,vec3(0.0,0.0,1.0)),0.0),3.2);
   float m=smoothstep(-0.45,0.5,dot(normalize(vNW),normalize(uSun-vPW)));
-  gl_FragColor=vec4(vec3(0.28,0.58,1.0)*i*m*1.1, 1.0);
+  gl_FragColor=vec4(vec3(0.28,0.58,1.0)*i*m*0.75, 1.0);
 }
 `;
 
@@ -294,7 +294,7 @@ void main(){
     // real NASA texture map with a subtle saturation lift
     vec3 tc = texture2D(uMap, vUv).rgb;
     float g = dot(tc, vec3(0.299,0.587,0.114));
-    col = mix(vec3(g), tc, 1.25);
+    col = mix(vec3(g), tc, 1.12);
   } else if(uKind < 0.5){ // rocky
     float m = fbm(p*5.0 + uSeed*7.0);
     col = mix(uA, uB, smoothstep(0.3, 0.72, m));
@@ -343,19 +343,18 @@ void main(){
     float cap = smoothstep(0.72, 0.9, abs(p.y) + fbm(p*6.0)*0.08);
     col = mix(col, vec3(0.95,0.96,0.98), cap);
   }
-  // realistic lighting: wrapped diffuse, inverse-flux dimming with distance
-  float wrap = 0.22;
+  // Elite-style lighting: near-Lambert sun, near-zero ambient, disciplined rim
+  float wrap = 0.08;
   float diff = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
-  diff = pow(diff, 1.3);
-  vec3 lit = col * (0.03 + 1.6*diff*uFlux);
+  vec3 lit = col * (0.012 + 1.15*diff*uFlux);
   // specular sheen (icy / thick-atmo worlds)
   vec3 R = reflect(-L, N);
   lit += vec3(1.0,0.96,0.9) * pow(max(dot(R,V),0.0), 42.0) * uGloss * diff * uFlux;
   // limb darkening (gas/ice spheres read round & deep)
   lit *= mix(1.0, 0.62 + 0.38*ndv, uLimb);
-  // atmospheric rim glow
+  // atmospheric rim glow — subtle, day-side dominant (research: rim 0.04-0.15 range)
   float fres = pow(1.0-ndv, 2.4);
-  lit += uRim * fres * (0.35 + 0.8*diff) * mix(0.45, 1.0, uFlux);
+  lit += uRim * fres * mix(0.05, 0.35, diff) * mix(0.45, 1.0, uFlux);
   gl_FragColor = vec4(lit, 1.0);
 }
 `;
@@ -468,7 +467,7 @@ void main(){
   if (d > 0.5) discard;
   float a = smoothstep(0.5, 0.18, d);
   vec3 col = mix(uTintA, uTintB, vSeed);
-  gl_FragColor = vec4(col*1.25, a);
+  gl_FragColor = vec4(col*1.05, a);
 }
 `;
 
@@ -533,7 +532,7 @@ export default function SolarScene(props: Props) {
     renderer.setPixelRatio(pr);
     renderer.setClearColor(0x000004);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 0.95;
     renderer.domElement.style.display = "block";
     renderer.domElement.style.touchAction = "none";
     mount.insertBefore(renderer.domElement, mount.firstChild);
@@ -546,7 +545,7 @@ export default function SolarScene(props: Props) {
     if (q.bloom) {
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), q.bloomStr, 0.55, 0.62));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), q.bloomStr, 0.4, 0.9));
       composer.addPass(new OutputPass());
     }
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -590,8 +589,8 @@ export default function SolarScene(props: Props) {
     const moonMap = tex(moonUrl, true);
 
     /* ---- lights ---- */
-    scene.add(new THREE.AmbientLight(0x8fa4d0, 0.1));
-    const sunLight = new THREE.PointLight(0xfff1dc, 4.2, 0, 0);
+    scene.add(new THREE.AmbientLight(0x8fa4d0, 0.04));
+    const sunLight = new THREE.PointLight(0xfff1dc, 2.6, 0, 0);
     scene.add(sunLight);
     const uSun = { value: new THREE.Vector3(0, 0, 0) };
 
@@ -633,7 +632,7 @@ export default function SolarScene(props: Props) {
         v.multiplyScalar(6000);
         pos.set([v.x, v.y, v.z], i * 3);
         const sp = pickSpectrum();
-        const b = (inBand ? 0.28 : 0.4) + Math.pow(Math.random(), 2.6) * (inBand ? 0.75 : 1.05);
+        const b = (inBand ? 0.24 : 0.34) + Math.pow(Math.random(), 2.6) * (inBand ? 0.6 : 0.85);
         col.set([b * sp[0], b * sp[1], b * sp[2]], i * 3);
         size[i] = (Math.random() < 0.08 ? 3.0 : Math.random() < 0.3 ? 2.2 : 1.5) * (pr > 1.2 ? 1.15 : 1.0);
       }
@@ -661,7 +660,7 @@ export default function SolarScene(props: Props) {
         v.normalize().multiplyScalar(6000);
         bpos.set([v.x, v.y, v.z], i * 3);
         const sp = pickSpectrum();
-        const b = 0.85 + Math.random() * 0.75;
+        const b = 0.72 + Math.random() * 0.55;
         bcol.set([b * sp[0], b * sp[1], b * sp[2]], i * 3);
         bsize[i] = 5 + Math.random() * 9;
         bphase[i] = Math.random() * 100;
@@ -722,9 +721,9 @@ export default function SolarScene(props: Props) {
       [0.7, "rgba(255,90,10,0.1)"],
       [1, "rgba(255,60,0,0)"],
     ]);
-    const glow1 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.95 }));
+    const glow1 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.85 }));
     glow1.scale.setScalar(SUN_R * 5.2);
-    const glow2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.28, color: 0xffb060 }));
+    const glow2 = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.2, color: 0xffb060 }));
     glow2.scale.setScalar(SUN_R * 12);
     scene.add(glow1, glow2);
 
