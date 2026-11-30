@@ -4,10 +4,23 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import moonUrl from "@/assets/moon.jpg";
 import earthUrl from "@/assets/earth_day.jpg";
 import milkywayUrl from "@/assets/tex_milkyway.jpg";
-import { buildZetaOutpost, buildAlienBase, buildCrashSite, buildSignalSite } from "@/game/moonStructures";
+import {
+  buildZetaOutpost,
+  buildAlienBase,
+  buildCrashSite,
+  buildSignalSite,
+  buildCaptainSite,
+  buildOxygenDepot,
+  buildBatteryStation,
+  buildAlienPatrolShip,
+  type Pulse,
+  type Spinner,
+  type Drone,
+} from "@/game/moonStructures";
 
 export type SurfaceQuality = "low" | "med" | "high";
 
@@ -17,7 +30,9 @@ interface Props {
   onReady: () => void;
 }
 
-/* ============================ terrain math ============================ */
+/* =====================================================================
+ * TERRAIN — south-polar sector, 4.2 km across
+ * ===================================================================== */
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -50,19 +65,30 @@ function fbm2(x: number, y: number, oct: number) {
   }
   return s;
 }
+function smooth01(t: number) {
+  return t * t * (3 - 2 * t);
+}
 
 const WORLD = 4200; // metres across
 
-interface Crater { x: number; z: number; r: number; d: number }
+interface Crater { x: number; z: number; r: number; d: number; psr?: boolean }
 const rng = mulberry32(90210);
 const CRATERS: Crater[] = [];
 {
-  // a few large landmark craters, then a field of smaller ones
   const big: [number, number, number, number][] = [
     [-640, -520, 300, 46], [420, -780, 220, 34], [-150, 850, 260, 40],
     [980, 420, 180, 30], [-980, 220, 240, 36], [560, 980, 200, 32],
   ];
   for (const [x, z, r, d] of big) CRATERS.push({ x, z, r, d });
+  // Shackleton-style giant: sunlit rim, dark interior
+  CRATERS.push({ x: -1250, z: -1450, r: 520, d: 62 });
+  // permanently shadowed region craters (south-facing, sun never reaches)
+  const psr: [number, number, number, number][] = [
+    [980, 1150, 170, 30], [1420, 620, 120, 22], [-680, 1420, 150, 26],
+    [1560, -1020, 140, 24], [-1720, 520, 190, 32], [260, 1560, 130, 22],
+    [-380, -1280, 160, 28], [1180, -1500, 180, 30],
+  ];
+  for (const [x, z, r, d] of psr) CRATERS.push({ x, z, r, d, psr: true });
   for (let i = 0; i < 52; i++) {
     const x = (rng() - 0.5) * WORLD * 0.92;
     const z = (rng() - 0.5) * WORLD * 0.92;
@@ -71,20 +97,33 @@ const CRATERS: Crater[] = [];
   }
 }
 
-interface FlatZone { x: number; z: number; r: number; h: number }
-const SITES = {
-  zeta: { x: 0, z: -40, name: "ZETA OUTPOST", color: "#35e0ff" },
-  alien: { x: 620, z: 480, name: "ALIEN BASE ALPHA", color: "#ff4a4a" },
-  crash: { x: 880, z: -260, name: "CRASH ZONE", color: "#ff8844" },
-  signal: { x: -520, z: 640, name: "SIGNAL ORIGIN", color: "#ffc94a" },
+export interface SiteDef { x: number; z: number; r: number; name: string; color: string }
+export const SITES: Record<string, SiteDef> = {
+  zeta: { x: 0, z: -40, r: 110, name: "ZETA OUTPOST", color: "#35e0ff" },
+  alien: { x: 620, z: 480, r: 130, name: "ALIEN BASE ALPHA", color: "#ff4a4a" },
+  crash: { x: 880, z: -260, r: 60, name: "CRASH ZONE", color: "#ff8844" },
+  signal: { x: -520, z: 640, r: 70, name: "SIGNAL ORIGIN", color: "#ffc94a" },
+  captain: { x: 240, z: 320, r: 80, name: "CAPTAIN SITE", color: "#58e0b8" }, // ~860 m from Crash Zone
+  o2a: { x: -160, z: -520, r: 30, name: "OXYGEN DEPOT A", color: "#57e0ff" },
+  o2b: { x: 380, z: 60, r: 30, name: "OXYGEN DEPOT B", color: "#57e0ff" },
+  bata: { x: -80, z: -260, r: 30, name: "BATTERY STATION A", color: "#ffb22e" },
+  batb: { x: 520, z: -80, r: 30, name: "BATTERY STATION B", color: "#ffb22e" },
+  rim: { x: -1250, z: -1450, r: 560, name: "SHACKLETON RIM", color: "#d8dce6" },
 };
+
+interface FlatZone { x: number; z: number; r: number; h: number }
 const FLATS: FlatZone[] = [
   { x: SITES.zeta.x, z: SITES.zeta.z, r: 110, h: 0 },
   { x: SITES.alien.x, z: SITES.alien.z, r: 130, h: 0 },
   { x: SITES.crash.x, z: SITES.crash.z, r: 60, h: 0 },
   { x: SITES.signal.x, z: SITES.signal.z, r: 70, h: 0 },
+  { x: SITES.captain.x, z: SITES.captain.z, r: 85, h: 0 },
+  { x: SITES.o2a.x, z: SITES.o2a.z, r: 30, h: 0 },
+  { x: SITES.o2b.x, z: SITES.o2b.z, r: 30, h: 0 },
+  { x: SITES.bata.x, z: SITES.bata.z, r: 30, h: 0 },
+  { x: SITES.batb.x, z: SITES.batb.z, r: 30, h: 0 },
 ];
-// precompute flatten target heights from raw terrain
+
 function rawHeight(x: number, z: number) {
   let h = (fbm2(x * 0.0016 + 3.7, z * 0.0016 + 9.2, 4) - 0.5) * 90;
   h += (fbm2(x * 0.008 + 1.3, z * 0.008 + 5.1, 3) - 0.5) * 14;
@@ -96,13 +135,11 @@ function rawHeight(x: number, z: number) {
     if (d < 1.45) {
       const wob = 0.75 + 0.5 * vnoise(x * 0.02 + c.x, z * 0.02 + c.z);
       if (d < 1) {
-        const bowl = 1 - d * d; // 1 at centre -> 0 at rim
+        const bowl = 1 - d * d;
         h -= c.d * bowl * wob;
       }
-      // raised rim ring
       const rim = Math.exp(-Math.pow((d - 1) * 5.5, 2));
       h += c.d * 0.42 * rim * wob;
-      // ejecta brightening handled in colours, gentle outer slope here
       if (d >= 1 && d < 1.45) h += c.d * 0.12 * (1 - (d - 1) / 0.45);
     }
   }
@@ -120,70 +157,292 @@ function heightAt(x: number, z: number) {
   }
   return h;
 }
-function smooth01(t: number) {
-  return t * t * (3 - 2 * t);
-}
 function mariaMask(x: number, z: number) {
   return Math.min(1, Math.max(0, (fbm2(x * 0.0009 + 7.7, z * 0.0009 + 2.2, 3) - 0.42) / 0.3));
 }
 
-/* ============================ component ============================ */
+/* =====================================================================
+ * EXPORT HELPERS — 16-bit PNG heightmap, map JSON, GLB, README
+ * ===================================================================== */
 
-const Q = {
-  low: { seg: 160, rocks: 130, shadows: false, shadowRes: 512, stars: 1200, bloom: false, drones: 6, spires: 3 },
-  med: { seg: 224, rocks: 240, shadows: true, shadowRes: 1024, stars: 2200, bloom: true, drones: 8, spires: 4 },
-  high: { seg: 288, rocks: 360, shadows: true, shadowRes: 2048, stars: 3200, bloom: true, drones: 10, spires: 5 },
-} as const;
+function crc32(buf: Uint8Array): number {
+  let c = ~0;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+function adler32(buf: Uint8Array): number {
+  let a = 1, b = 0;
+  for (let i = 0; i < buf.length; i++) {
+    a = (a + buf[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+/** zlib deflate: native CompressionStream when available, stored-blocks fallback */
+async function deflateZlib(data: Uint8Array): Promise<Uint8Array> {
+  if (typeof CompressionStream !== "undefined") {
+    const cs = new CompressionStream("deflate");
+    const buf = await new Response(new Blob([data as BlobPart]).stream().pipeThrough(cs)).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+  // fallback: zlib header + stored deflate blocks + adler32
+  const n = data.length;
+  const blocks = Math.ceil(n / 65535) || 1;
+  const out = new Uint8Array(2 + n + blocks * 5 + 4);
+  const dv = new DataView(out.buffer);
+  let o = 0;
+  out[o++] = 0x78; out[o++] = 0x01;
+  let off = 0;
+  while (off < n || blocks === 1) {
+    const len = Math.min(65535, n - off);
+    const final = off + len >= n ? 1 : 0;
+    out[o++] = final;
+    dv.setUint16(o, len, true); o += 2;
+    dv.setUint16(o, ~len & 0xffff, true); o += 2;
+    out.set(data.subarray(off, off + len), o); o += len;
+    off += len;
+    if (final) break;
+  }
+  dv.setUint32(o, adler32(data));
+  return out.subarray(0, o + 4);
+}
+async function encodePNG16Gray(gray: Uint16Array, w: number, h: number): Promise<Blob> {
+  const raw = new Uint8Array((1 + w * 2) * h);
+  let o = 0;
+  for (let y = 0; y < h; y++) {
+    raw[o++] = 0; // filter: none
+    for (let x = 0; x < w; x++) {
+      const v = gray[y * w + x];
+      raw[o++] = v >> 8;
+      raw[o++] = v & 0xff;
+    }
+  }
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w);
+  dv.setUint32(4, h);
+  ihdr[8] = 16; // bit depth
+  ihdr[9] = 0;  // colour type: grayscale
+  const z = await deflateZlib(raw);
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return new Blob([sig as BlobPart, pngChunk("IHDR", ihdr) as BlobPart, pngChunk("IDAT", z) as BlobPart, pngChunk("IEND", new Uint8Array(0)) as BlobPart], { type: "image/png" });
+}
+function saveBlob(name: string, blob: Blob, delay = 0) {
+  window.setTimeout(() => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 2000);
+  }, delay);
+}
+function buildHeightmapSamples(n = 1025) {
+  const step = WORLD / (n - 1);
+  const vals = new Float32Array(n * n);
+  let min = Infinity, max = -Infinity;
+  for (let y = 0; y < n; y++) {
+    const z = -WORLD / 2 + y * step;
+    for (let x = 0; x < n; x++) {
+      const wx = -WORLD / 2 + x * step;
+      const h = heightAt(wx, z);
+      vals[y * n + x] = h;
+      if (h < min) min = h;
+      if (h > max) max = h;
+    }
+  }
+  const gray = new Uint16Array(n * n);
+  const scale = max - min || 1;
+  for (let i = 0; i < vals.length; i++) gray[i] = Math.round(((vals[i] - min) / scale) * 65535);
+  return { gray, min, max, scale, step, n };
+}
+async function runExport(onLog: (msg: string) => void) {
+  onLog("Heightmap sampling…");
+  const { gray, min, max, scale, step, n } = buildHeightmapSamples(1025);
+  const png = await encodePNG16Gray(gray, n, n);
+  saveBlob("heightmap.png", png, 0);
 
-export default function MoonSurface({ quality, onExit, onReady }: Props) {
+  onLog("Structure GLBs…");
+  const zeroH = () => 0;
+  const exportSet: { name: string; build: () => THREE.Group }[] = [
+    { name: "ZetaOutpost", build: () => buildZetaOutpost(zeroH, true).group },
+    { name: "AlienBase", build: () => buildAlienBase(zeroH, true, 6, 5).group },
+    { name: "CrashSite", build: () => buildCrashSite(zeroH, true).group },
+    { name: "SignalSite", build: () => buildSignalSite(zeroH, true).group },
+    { name: "CaptainSite", build: () => buildCaptainSite(zeroH, true).group },
+    { name: "OxygenDepot", build: () => buildOxygenDepot(zeroH, true).group },
+    { name: "BatteryStation", build: () => buildBatteryStation(zeroH, true).group },
+    { name: "AlienPatrolShip", build: () => buildAlienPatrolShip().group },
+  ];
+  const exporter = new GLTFExporter();
+  for (let i = 0; i < exportSet.length; i++) {
+    onLog(`Exporting ${exportSet[i].name}.glb (${i + 1}/${exportSet.length})…`);
+    const g = exportSet[i].build();
+    const ab = await new Promise<ArrayBuffer>((res, rej) =>
+      exporter.parse(g, (r) => res(r as ArrayBuffer), (e) => rej(e), { binary: true })
+    );
+    saveBlob(`${exportSet[i].name}.glb`, new Blob([ab], { type: "model/gltf-binary" }), 350);
+  }
+
+  onLog("map_data.json…");
+  const routeDefs: { name: string; pts: THREE.Vector3[] }[] = ROUTE_DEFS.map((r, i) => ({
+    name: `AlienPatrol_${["Defense", "Crash", "Deep"][i] ?? i}`,
+    pts: r.pts.map((p) => new THREE.Vector3(p[0], heightAt(p[0], p[1]) + r.alt, p[1])),
+  }));
+  const mapData = {
+    project: "ZETA-LEGACY — Moon South-Polar Sector",
+    world: { sizeMeters: WORLD, gravity: 1.62, units: "1 unit = 1 metre" },
+    heightmap: { file: "heightmap.png", width: n, height: n, bitDepth: 16, samples: [min, max], heightScaleMeters: scale, metersPerPixel: step, worldExtentMeters: [-WORLD / 2, WORLD / 2] },
+    sun: { elevationDeg: 1.8, azimuthDeg: 215, note: "polar sun — long hard shadows" },
+    sites: Object.entries(SITES).map(([id, s]) => ({
+      id,
+      name: s.name,
+      x: s.x,
+      z: s.z,
+      radius: s.r,
+      groundY: Number(heightAt(s.x, s.z).toFixed(2)),
+      distanceFromCrashZone: Number(Math.hypot(s.x - SITES.crash.x, s.z - SITES.crash.z).toFixed(1)),
+    })),
+    patrolRoutes: routeDefs.map((r) => ({ name: r.name, points: r.pts.map((p) => [Number(p.x.toFixed(1)), Number(p.y.toFixed(1)), Number(p.z.toFixed(1))]) })),
+  };
+  saveBlob("map_data.json", new Blob([JSON.stringify(mapData, null, 2)], { type: "application/json" }), 350);
+
+  onLog("README.txt…");
+  const readme = `ZETA-LEGACY — MOON SOUTH-POLAR SECTOR EXPORT
+=============================================
+
+FILES
+  heightmap.png        16-bit grayscale, 1025x1025. Covers a ${WORLD} m x ${WORLD} m area
+                       centred at (0,0). Pixel (0,0) = world (-${WORLD / 2}, -${WORLD / 2}).
+                       Height range: ${min.toFixed(1)} m .. ${max.toFixed(1)} m (scale ${scale.toFixed(1)} m).
+  map_data.json        World size, height scale, site X/Z + radius, patrol route points.
+  *.glb                One file per structure. Node names are preserved.
+
+IMPORT IN GODOT 4
+1) Terrain:
+   - Import heightmap.png (keep 16-bit). In the import dock set "Import as" = Image,
+     or use it in a Texture2D.
+   - Create a MeshInstance3D with a PlaneMesh or use the "HeightMap" terrain addon.
+     Set mesh size = ${WORLD} x ${WORLD} m, then displace vertices:
+       height = lerp(${min.toFixed(1)}, ${max.toFixed(1)}, pixel_value / 65535.0)
+   - Map pixel axis to world: world_x = pixel_x * mPerPx - ${WORLD / 2},
+     world_z = pixel_y * mPerPx - ${WORLD / 2}  (mPerPx = ${step.toFixed(2)})
+2) Structures:
+   - Drag any .glb into the FileSystem panel. Godot keeps the node names
+     (habitat_body, wing_L, engine_L, hatch, light_strip, ...).
+   - Instance them at the world positions from map_data.json
+     (sites[].x, sites[].groundY, sites[].z).
+3) Animation:
+   - Every moving part is its own named node: rotate dish_assembly, spin
+     orbit_ring_*, animate mothership (hover), drone_* (patrol circles),
+     AlienPatrolShip parts (wings/engines for banking).
+4) Physics / feel:
+   - Gravity 1.62 m/s^2. Sun elevation 1.8 deg (polar): use a DirectionalLight3D
+     with shadow enabled for long shadows.
+5) Patrol routes:
+   - patrolRoutes[] in map_data.json lists waypoint points (X,Y,Z) for each
+     alien ship route. Feed them to a Path3D + PathFollow3D.
+`;
+  saveBlob("README.txt", new Blob([readme], { type: "text/plain" }), 350);
+}
+
+/* =====================================================================
+ * ALIEN PATROL ROUTES (closed loops, metres)
+ * ===================================================================== */
+const ROUTE_DEFS: { alt: number; pts: [number, number][] }[] = [
+  {
+    alt: 45,
+    pts: Array.from({ length: 16 }, (_, i) => {
+      const a = (i / 16) * Math.PI * 2;
+      return [SITES.alien.x + Math.cos(a) * 150, SITES.alien.z + Math.sin(a) * 150] as [number, number];
+    }),
+  },
+  {
+    alt: 65,
+    pts: [
+      [SITES.alien.x, SITES.alien.z], [320, 150], [SITES.crash.x, SITES.crash.z], [660, -60], [380, 180],
+    ],
+  },
+  {
+    alt: 95,
+    pts: [
+      [SITES.alien.x, SITES.alien.z], [SITES.captain.x, SITES.captain.z], [SITES.signal.x, SITES.signal.z], [-150, 320],
+    ],
+  },
+];
+
+/* =====================================================================
+ * COMPONENT — quality is always HIGH (no LOD downgrade, no low models)
+ * ===================================================================== */
+
+export default function MoonSurface({ quality: _quality, onExit, onReady }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const compassRef = useRef<HTMLDivElement>(null);
-  const propsRef = useRef({ quality, onExit, onReady });
-  propsRef.current = { quality, onExit, onReady };
-  const [location, setLocation] = useState<string>("MOON — SOUTH SECTOR");
-  const [distInfo, setDistInfo] = useState<{ name: string; color: string; m: number }[]>([]);
-  const locRef = useRef(location);
-  locRef.current = location;
+  const mapLabelsRef = useRef<HTMLDivElement>(null);
+  const propsRef = useRef({ onExit, onReady });
+  propsRef.current = { onExit, onReady };
   const stickRef = useRef<HTMLDivElement | null>(null);
   const stickKnob = useRef<HTMLDivElement | null>(null);
+  const [location, setLocation] = useState<string>("SOUTH POLAR SECTOR");
+  const [distInfo, setDistInfo] = useState<{ name: string; color: string; m: number }[]>([]);
   const [aerial, setAerial] = useState(false);
   const aerialRef = useRef(false);
-  const mapLabelsRef = useRef<HTMLDivElement>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const locRef = useRef(location);
+  locRef.current = location;
 
   useEffect(() => {
     const mount = mountRef.current!;
-    const q = Q[propsRef.current.quality];
     const TAU = Math.PI * 2;
+    const q = { seg: 300, rocks: 340, shadowRes: 2048, stars: 3200, drones: 10, spires: 5 };
 
     /* ---------- renderer / scene ---------- */
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    let pr = Math.min(window.devicePixelRatio || 1, propsRef.current.quality === "high" ? 2 : propsRef.current.quality === "med" ? 1.5 : 1);
+    const pr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(pr);
     renderer.setClearColor(0x000000);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
-    renderer.shadowMap.enabled = q.shadows;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = "block";
     renderer.domElement.style.touchAction = "none";
     mount.insertBefore(renderer.domElement, mount.firstChild);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x000000, 0.00023);
+    scene.fog = new THREE.FogExp2(0x000000, 0.00016);
     const camera = new THREE.PerspectiveCamera(72, 1, 0.1, 30000);
 
     let W = 1, H = 1;
+    const composerRef: { c: EffectComposer | null } = { c: null };
     const resize = () => {
       W = mount.clientWidth || 1;
       H = mount.clientHeight || 1;
       renderer.setSize(W, H);
       camera.aspect = W / H;
       camera.updateProjectionMatrix();
-      composer?.setSize(W, H);
+      composerRef.c?.setSize(W, H);
     };
 
     const loader = new THREE.TextureLoader();
     const moonTex = loader.load(moonUrl);
+    moonTex.colorSpace = THREE.SRGBColorSpace;
     moonTex.wrapS = moonTex.wrapT = THREE.RepeatWrapping;
     moonTex.repeat.set(14, 14);
     moonTex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
@@ -192,19 +451,48 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     const mwTex = loader.load(milkywayUrl);
     mwTex.colorSpace = THREE.SRGBColorSpace;
 
-    /* ---------- lights ---------- */
-    const sunDir = new THREE.Vector3(-0.55, 0.72, -0.42).normalize();
-    const sunLight = new THREE.DirectionalLight(0xfff3e2, 3.2);
-    sunLight.castShadow = q.shadows;
-    if (q.shadows) {
-      sunLight.shadow.mapSize.set(q.shadowRes, q.shadowRes);
+    /* ---------- lights: polar sun 1.8 deg above horizon ---------- */
+    const sunDir = new THREE.Vector3(-0.86, 0.0315, -0.51).normalize();
+    const sunLight = new THREE.DirectionalLight(0xfff3e2, 3.4);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(q.shadowRes, q.shadowRes);
+    {
       const cam = sunLight.shadow.camera as THREE.OrthographicCamera;
-      cam.left = -110; cam.right = 110; cam.top = 110; cam.bottom = -110;
-      cam.near = 20; cam.far = 900;
-      sunLight.shadow.bias = -0.0006;
+      cam.left = -130; cam.right = 130; cam.top = 130; cam.bottom = -130;
+      cam.near = 10; cam.far = 1400;
+      sunLight.shadow.bias = -0.0007;
+      sunLight.shadow.normalBias = 0.6;
     }
     scene.add(sunLight, sunLight.target);
-    scene.add(new THREE.AmbientLight(0x2a3345, 0.14)); // faint earthshine
+    scene.add(new THREE.AmbientLight(0x2a3a52, 0.1)); // faint earthshine + starlight
+
+    /* ---------- helpers ---------- */
+    function glowCanvas(inner: string) {
+      const c = document.createElement("canvas");
+      c.width = c.height = 128;
+      const g = c.getContext("2d")!;
+      const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      gr.addColorStop(0, inner);
+      gr.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = gr;
+      g.fillRect(0, 0, 128, 128);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+    const glowTex = glowCanvas("rgba(255,255,255,0.85)");
+    const beacon = (x: number, z: number, color: number, h = 240) => {
+      const y = heightAt(x, z);
+      const pil = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.3, 2.2, h, 8, 1, true),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+      );
+      pil.position.set(x, y + h / 2, z);
+      const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      spr.position.set(x, y + h, z);
+      spr.scale.setScalar(26);
+      scene.add(pil, spr);
+    };
 
     /* ---------- sky ---------- */
     const sky = new THREE.Group();
@@ -213,7 +501,7 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     {
       const mw = new THREE.Mesh(
         new THREE.SphereGeometry(11000, 32, 20),
-        new THREE.MeshBasicMaterial({ map: mwTex, side: THREE.BackSide, depthWrite: false, depthTest: false, color: 0x3d4454 })
+        new THREE.MeshBasicMaterial({ map: mwTex, side: THREE.BackSide, depthWrite: false, depthTest: false, color: 0x39404f })
       );
       mw.rotation.set(1.05, 0.4, 0);
       mw.renderOrder = -3;
@@ -239,25 +527,25 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       stars.frustumCulled = false;
       sky.add(stars);
 
-      // Earth in the black moon sky — real sphere (no square sprite)
+      /* Earth — small, hangs low near the horizon */
       earthSky = new THREE.Mesh(
-        new THREE.SphereGeometry(430, 36, 24),
+        new THREE.SphereGeometry(150, 36, 24),
         new THREE.MeshStandardMaterial({ map: earthTex, roughness: 1, metalness: 0 })
       );
-      earthSky.position.set(3400, 2700, -6300);
+      earthSky.position.set(2500, 1950, 8500);
       sky.add(earthSky);
-      const atmoMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(452, 36, 24),
-        new THREE.MeshBasicMaterial({ color: 0x6ab6ff, transparent: true, opacity: 0.16, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+      const atmo = new THREE.Mesh(
+        new THREE.SphereGeometry(164, 36, 24),
+        new THREE.MeshBasicMaterial({ color: 0x6ab6ff, transparent: true, opacity: 0.14, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
       );
-      atmoMesh.position.copy(earthSky.position);
-      sky.add(atmoMesh);
+      atmo.position.copy(earthSky.position);
+      sky.add(atmo);
 
-      // sun sprite
+      /* low polar sun sprite */
       const sunGlowTex = glowCanvas("rgba(255,236,200,0.9)");
       const sunSpr = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunGlowTex, color: 0xfff3dc, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-      sunSpr.position.copy(sunDir).multiplyScalar(9500);
-      sunSpr.scale.setScalar(2100);
+      sunSpr.position.copy(sunDir).multiplyScalar(9300);
+      sunSpr.scale.setScalar(2300);
       sky.add(sunSpr);
     }
 
@@ -272,17 +560,29 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         const x = pos.getX(i), z = pos.getZ(i);
         const h = heightAt(x, z);
         pos.setY(i, h);
-        // colour: regolith base + maria darkening + crater ejecta brightening + slope AO
         let shade = 0.78 + 0.24 * vnoise(x * 0.02, z * 0.02);
-        shade *= 1 - 0.42 * mariaMask(x, z);
-        for (const cr of CRATERS) {
-          const d = Math.hypot(x - cr.x, z - cr.z) / cr.r;
-          if (d > 0.8 && d < 1.5) shade += 0.22 * Math.exp(-Math.pow((d - 1.05) * 4.5, 2)); // bright ejecta rays
+        shade *= 1 - 0.3 * mariaMask(x, z); // polar highlands: less maria
+        const cr = CRATERS.find((cr2) => {
+          const d = Math.hypot(x - cr2.x, z - cr2.z) / cr2.r;
+          return cr2.psr && d < 0.85;
+        });
+        if (cr) {
+          const s2 = shade * 0.3; // permanently shadowed: near-black regolith
+          colors[i * 3] = s2 * 0.88; // cold blue-grey tint
+          colors[i * 3 + 1] = s2 * 0.97;
+          colors[i * 3 + 2] = s2 * 1.15;
+        } else {
+          shade *= 0.9 + 0.2 * fbm2(x * 0.004 + 11.1, z * 0.004 + 4.4, 2);
+          for (const cr3 of CRATERS) {
+            const d = Math.hypot(x - cr3.x, z - cr3.z) / cr3.r;
+            if (d > 0.8 && d < 1.5) shade += 0.22 * Math.exp(-Math.pow((d - 1.05) * 4.5, 2));
+          }
+          shade = Math.min(1.05, shade);
+          c.setScalar(shade);
+          colors[i * 3] = c.r;
+          colors[i * 3 + 1] = c.g;
+          colors[i * 3 + 2] = c.b;
         }
-        // gentle large-scale variation
-        shade *= 0.9 + 0.2 * fbm2(x * 0.004 + 11.1, z * 0.004 + 4.4, 2);
-        c.setScalar(Math.min(1.05, shade));
-        colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
       }
       terrainGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
       terrainGeo.computeVertexNormals();
@@ -291,20 +591,19 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       terrainGeo,
       new THREE.MeshStandardMaterial({ map: moonTex, vertexColors: true, roughness: 1, metalness: 0 })
     );
-    terrain.receiveShadow = q.shadows;
+    terrain.receiveShadow = true;
     scene.add(terrain);
 
-    /* ---------- boulders ---------- */
+    /* boulders */
     {
       const rockGeo = new THREE.DodecahedronGeometry(1, 0);
       const rockMat = new THREE.MeshStandardMaterial({ color: 0x8d8880, roughness: 1, metalness: 0 });
       const rocks = new THREE.InstancedMesh(rockGeo, rockMat, q.rocks);
-      rocks.castShadow = q.shadows;
-      rocks.receiveShadow = q.shadows;
+      rocks.castShadow = true;
+      rocks.receiveShadow = true;
       const m = new THREE.Matrix4(), qt = new THREE.Quaternion(), e = new THREE.Euler(), sv = new THREE.Vector3();
       for (let i = 0; i < q.rocks; i++) {
-        let x = 0, z = 0;
-        let ok = false;
+        let x = 0, z = 0, ok = false;
         for (let t = 0; t < 12 && !ok; t++) {
           x = (rng() - 0.5) * WORLD * 0.9;
           z = (rng() - 0.5) * WORLD * 0.9;
@@ -314,99 +613,124 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         e.set(rng() * TAU, rng() * TAU, rng() * TAU);
         qt.setFromEuler(e);
         sv.setScalar(s);
-        const y = heightAt(x, z) + s * 0.3;
-        m.compose(new THREE.Vector3(x, y, z), qt, sv);
+        m.compose(new THREE.Vector3(x, heightAt(x, z) + s * 0.3, z), qt, sv);
         rocks.setMatrixAt(i, m);
       }
       scene.add(rocks);
     }
 
-    /* ---------- helper builders ---------- */
-    function glowCanvas(inner: string) {
-      const c = document.createElement("canvas");
-      c.width = c.height = 128;
-      const g = c.getContext("2d")!;
-      const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-      gr.addColorStop(0, inner);
-      gr.addColorStop(1, "rgba(0,0,0,0)");
-      g.fillStyle = gr;
-      g.fillRect(0, 0, 128, 128);
-      const t = new THREE.CanvasTexture(c);
-      t.colorSpace = THREE.SRGBColorSpace;
-      return t;
+    /* ice sheen inside PSR craters — faint blue-white glint */
+    {
+      const sheenTex = glowCanvas("rgba(190,225,255,0.9)");
+      for (const cr of CRATERS) {
+        if (!cr.psr) continue;
+        const y = heightAt(cr.x, cr.z);
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(cr.r * 0.68, 26),
+          new THREE.MeshBasicMaterial({ map: sheenTex, color: 0xbfe0ff, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+        );
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(cr.x, y + 0.8, cr.z);
+        scene.add(disc);
+      }
     }
-    const glowTex = glowCanvas("rgba(255,255,255,0.85)");
-    const beacon = (x: number, z: number, color: number, h = 240) => {
-      const y = heightAt(x, z);
-      const pil = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.3, 2.2, h, 8, 1, true),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
-      );
-      pil.position.set(x, y + h / 2, z);
-      const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-      spr.position.set(x, y + h, z);
-      spr.scale.setScalar(26);
-      scene.add(pil, spr);
-    };
 
-    /* ---------- sites: detailed builders ---------- */
-    const pulses: { mat: THREE.MeshStandardMaterial; base: number; speed: number; ph: number }[] = [];
-    const spinners: { obj: THREE.Object3D; speed: number; axis: "x" | "y" | "z" }[] = [];
-    const drones: { g: THREE.Group; cx: number; cz: number; r: number; y: number; sp: number; ph: number }[] = [];
+    /* ---------- sites: detailed named builders ---------- */
+    const pulses: Pulse[] = [];
+    const spinners: Spinner[] = [];
+    const drones: Drone[] = [];
     let mothership: THREE.Group | undefined;
     {
-      const z = buildZetaOutpost(heightAt, q.shadows);
+      const z = buildZetaOutpost(heightAt, true);
       z.group.position.set(SITES.zeta.x, heightAt(SITES.zeta.x, SITES.zeta.z), SITES.zeta.z);
       scene.add(z.group);
       pulses.push(...z.pulses);
       spinners.push(...z.spinners);
       beacon(SITES.zeta.x, SITES.zeta.z, 0x35e0ff, 260);
 
-      const a = buildAlienBase(heightAt, q.shadows, q.drones, q.spires);
+      const a = buildAlienBase(heightAt, true, q.drones, q.spires);
       a.group.position.set(SITES.alien.x, heightAt(SITES.alien.x, SITES.alien.z), SITES.alien.z);
       scene.add(a.group);
       pulses.push(...a.pulses);
       spinners.push(...a.spinners);
       mothership = a.mothership;
-      // drones patrol in world space
       for (const d of a.drones) {
         d.cx = SITES.alien.x;
         d.cz = SITES.alien.z;
-        scene.add(d.g);
         drones.push(d);
       }
       beacon(SITES.alien.x, SITES.alien.z, 0xff4a4a, 280);
 
-      const c = buildCrashSite(heightAt, q.shadows);
+      const c = buildCrashSite(heightAt, true);
       c.group.position.set(SITES.crash.x, heightAt(SITES.crash.x, SITES.crash.z), SITES.crash.z);
       scene.add(c.group);
       pulses.push(...c.pulses);
       beacon(SITES.crash.x, SITES.crash.z, 0xff8844, 220);
 
-      const sg = buildSignalSite(heightAt, q.shadows);
+      const sg = buildSignalSite(heightAt, true);
       sg.group.position.set(SITES.signal.x, heightAt(SITES.signal.x, SITES.signal.z), SITES.signal.z);
       scene.add(sg.group);
       pulses.push(...sg.pulses);
       spinners.push(...sg.spinners);
       beacon(SITES.signal.x, SITES.signal.z, 0xffc94a, 240);
+
+      const cap = buildCaptainSite(heightAt, true);
+      cap.group.position.set(SITES.captain.x, heightAt(SITES.captain.x, SITES.captain.z), SITES.captain.z);
+      scene.add(cap.group);
+      pulses.push(...cap.pulses);
+      beacon(SITES.captain.x, SITES.captain.z, 0x58e0b8, 200);
+
+      for (const id of ["o2a", "o2b"] as const) {
+        const d = buildOxygenDepot(heightAt, true);
+        d.group.position.set(SITES[id].x, heightAt(SITES[id].x, SITES[id].z), SITES[id].z);
+        scene.add(d.group);
+        pulses.push(...d.pulses);
+      }
+      for (const id of ["bata", "batb"] as const) {
+        const d = buildBatteryStation(heightAt, true);
+        d.group.position.set(SITES[id].x, heightAt(SITES[id].x, SITES[id].z), SITES[id].z);
+        scene.add(d.group);
+        pulses.push(...d.pulses);
+      }
+    }
+
+    /* ---------- alien patrol ships on visible routes ---------- */
+    interface Ship { g: THREE.Group; curve: THREE.CatmullRomCurve3; t: number; speed: number }
+    const ships: Ship[] = [];
+    {
+      for (let ri = 0; ri < ROUTE_DEFS.length; ri++) {
+        const rd = ROUTE_DEFS[ri];
+        const pts = rd.pts.map(([x, z]) => new THREE.Vector3(x, heightAt(x, z) + rd.alt, z));
+        const curve = new THREE.CatmullRomCurve3(pts, true, "catmullrom", 0.6);
+        // visible path line
+        const lp = curve.getPoints(96);
+        const lg = new THREE.BufferGeometry().setFromPoints(lp);
+        const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x19e0ff, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+        line.name = `route_line_${ri}`;
+        scene.add(line);
+        // two ships per route, staggered
+        for (let k = 0; k < 2; k++) {
+          const s = buildAlienPatrolShip();
+          scene.add(s.group);
+          ships.push({ g: s.group, curve, t: k / 2 + ri * 0.13, speed: [0.014, 0.010, 0.0075][ri] });
+          pulses.push(...s.pulses);
+        }
+      }
     }
 
     /* ---------- post ---------- */
-    let composer: EffectComposer | null = null;
-    if (q.bloom) {
-      composer = new EffectComposer(renderer);
-      composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.4, 0.9));
-      composer.addPass(new OutputPass());
-    }
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.4, 0.9));
+    composer.addPass(new OutputPass());
+    composerRef.c = composer;
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(mount);
 
     /* ---------- player ---------- */
     const player = { x: 0, z: -150, y: heightAt(0, -150) + 1.7, vx: 0, vz: 0, vy: 0, grounded: true };
-    let yaw = Math.PI; // face +z? spawn south of base looking north(-z toward base)
-    // base is at z=-40; player at z=-150 -> look towards -(-z)?? base dir = (0, +110) => +z. yaw such that forward = +z: forward=(-sin, -cos): want (0,1): sin=-0 -> yaw=PI
+    let yaw = Math.PI;
     let pitch = -0.05;
     const keys = new Set<string>();
     const moveStick = { active: false, id: -1, ox: 0, oy: 0, x: 0, y: 0 };
@@ -457,7 +781,6 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       if (e.pointerId === moveStick.id) {
         moveStick.active = false; moveStick.id = -1; moveStick.x = 0; moveStick.y = 0;
         if (stickKnob.current) stickKnob.current.style.transform = "translate(0px,0px)";
-        if (stickRef.current) stickRef.current.style.opacity = "0.25";
       }
       if (e.pointerId === lookId) lookId = -1;
     };
@@ -470,9 +793,8 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
 
-    /* ---------- HUD refs ---------- */
-    const markerEls: Record<string, HTMLDivElement | null> = { zeta: null, alien: null, crash: null, signal: null, N: null, E: null, S: null, W: null };
-    // create compass markers in the React-provided container
+    /* ---------- HUD markers ---------- */
+    const markerEls: Record<string, HTMLDivElement | null> = {};
     const compass = compassRef.current!;
     const mkMarker = (id: string, label: string, color: string) => {
       const el = document.createElement("div");
@@ -491,7 +813,13 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     mkMarker("zeta", "ZETA", SITES.zeta.color);
     mkMarker("alien", "ALIEN", SITES.alien.color);
     mkMarker("crash", "CRASH", SITES.crash.color);
-    mkMarker("signal", "SIGNAL", SITES.signal.color);
+    mkMarker("signal", "SIG", SITES.signal.color);
+    mkMarker("captain", "CAPTN", SITES.captain.color);
+    mkMarker("rim", "RIM", SITES.rim.color);
+    mkMarker("o2", "O2", SITES.o2a.color);
+    mkMarker("bat", "PWR", SITES.bata.color);
+    /* dynamic nearest depot targets for O2 / PWR markers */
+    const dynTargets: Record<string, { x: number; z: number }> = { o2: { ...SITES.o2a }, bat: { ...SITES.bata } };
 
     /* aerial map labels */
     const mapLabels = mapLabelsRef.current!;
@@ -533,12 +861,16 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     const lookMat = new THREE.Matrix4();
     const AER_UP = new THREE.Vector3(0, 0, -1);
     const pv = new THREE.Vector3();
-    let fpsAcc = 0, fpsN = 0;
+    const shipTan = new THREE.Vector3();
+    const shipTan2 = new THREE.Vector3();
+    const shipLook = new THREE.Vector3();
+    const shipRight = new THREE.Vector3();
+    const eulerTmp = new THREE.Euler();
 
     propsRef.current.onReady();
 
     renderer.setAnimationLoop((now) => {
-      const dt = Math.min((now - last) / 1000, 0.05);
+      const dt = Math.min(Math.max((now - last) / 1000, 0), 0.05);
       last = now;
       const secs = now / 1000;
 
@@ -559,20 +891,17 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
 
       fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
       right.crossVectors(fwd, up).normalize();
-      // movement
       const wx = fwd.x * -iz + right.x * ix;
       const wz = fwd.z * -iz + right.z * ix;
       const accel = player.grounded ? 26 : 7;
       player.vx += (wx * speed - player.vx) * Math.min(1, accel * dt);
       player.vz += (wz * speed - player.vz) * Math.min(1, accel * dt);
-      // gravity & jump
       if (wantJump && player.grounded && aerialBlend < 0.35) { player.vy = JUMP; player.grounded = false; }
       wantJump = false;
       player.vy -= GRAV * dt;
       player.x += player.vx * dt;
       player.z += player.vz * dt;
       player.y += player.vy * dt;
-      // world bounds
       const lim = WORLD * 0.47;
       player.x = Math.max(-lim, Math.min(lim, player.x));
       player.z = Math.max(-lim, Math.min(lim, player.z));
@@ -580,16 +909,17 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       if (player.y <= ground) { player.y = ground; player.vy = 0; player.grounded = true; }
       else if (player.y > ground + 0.05) player.grounded = false;
 
-      // head bob
       const hSpeed = Math.hypot(player.vx, player.vz);
       if (player.grounded && hSpeed > 0.5) bob += dt * hSpeed * 1.9;
       const bobY = Math.sin(bob) * 0.05 * Math.min(1, hSpeed / WALK);
 
+      /* camera: fp <-> aerial blend */
       const gh = heightAt(player.x, player.z);
       aerialBlend = Math.max(0, Math.min(1, aerialBlend + (aerialRef.current ? 1 : -1) * dt * 1.7));
       const eb = smooth01(aerialBlend);
       fpPos.set(player.x, player.y + bobY, player.z);
-      fpQuat.setFromEuler(new THREE.Euler(pitch, yaw, 0, "YXZ"));
+      eulerTmp.set(pitch, yaw, 0, "YXZ");
+      fpQuat.setFromEuler(eulerTmp);
       aerPos.set(player.x, gh + 1150, player.z + 0.001);
       lookMat.lookAt(aerPos, new THREE.Vector3(player.x, gh, player.z), AER_UP);
       aerQuat.setFromRotationMatrix(lookMat);
@@ -599,9 +929,11 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       /* sun shadow follows player */
       sunLight.position.copy(camera.position).addScaledVector(sunDir, 420);
       sunLight.target.position.copy(camera.position).addScaledVector(fwd, 30);
+      sunLight.target.updateMatrixWorld();
       sky.position.set(camera.position.x, 0, camera.position.z);
+      if (earthSky) earthSky.rotation.y = secs * 0.02;
 
-      /* animated stuff */
+      /* animated structures */
       if (mothership) {
         mothership.rotation.y = secs * 0.05;
         mothership.position.y = 128 + Math.sin(secs * 0.5) * 2.6;
@@ -615,12 +947,24 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         d.g.position.set(d.cx + Math.cos(a) * d.r, heightAt(d.cx, d.cz) + d.y + Math.sin(secs * 1.3 + d.ph) * 1.6, d.cz + Math.sin(a) * d.r);
         d.g.lookAt(d.cx, d.g.position.y, d.cz);
       }
-      if (earthSky) earthSky.rotation.y = secs * 0.02;
+      /* patrol ships on routes with banking */
+      for (const s of ships) {
+        s.t = ((s.t + dt * s.speed) % 1 + 1) % 1;
+        const p = s.curve.getPointAt(s.t);
+        s.curve.getTangentAt(s.t, shipTan);
+        s.g.position.copy(p);
+        shipLook.copy(p).add(shipTan);
+        s.g.lookAt(shipLook);
+        s.curve.getTangentAt((s.t + 0.004) % 1, shipTan2);
+        shipRight.crossVectors(shipTan, up).normalize();
+        const bank = THREE.MathUtils.clamp(shipRight.dot(shipTan2) * -2.4, -0.55, 0.55);
+        s.g.rotateZ(bank);
+        s.g.position.y += Math.sin(secs * 1.1 + s.t * 30) * 1.4;
+      }
 
       /* compass + markers */
       const bearingF = bearing(fwd.x, fwd.z);
       const pxPerRad = 150;
-      const siteList = Object.entries(SITES);
       for (const [id, el] of Object.entries(markerEls)) {
         if (!el) continue;
         let diff: number;
@@ -629,8 +973,8 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         else if (id === "S") diff = wrapPi(Math.PI - bearingF);
         else if (id === "W") diff = wrapPi(-Math.PI / 2 - bearingF);
         else {
-          const s = SITES[id as keyof typeof SITES];
-          diff = wrapPi(bearing(s.x - player.x, s.z - player.z) - bearingF);
+          const t = dynTargets[id] ?? SITES[id];
+          diff = wrapPi(bearing(t.x - player.x, t.z - player.z) - bearingF);
         }
         const ax2 = Math.abs(diff);
         if (ax2 < 1.45) {
@@ -669,16 +1013,23 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       locT += dt;
       if (locT > 0.5) {
         locT = 0;
-        const dists = siteList.map(([id, s]) => ({ id, name: s.name, color: s.color, m: Math.hypot(s.x - player.x, s.z - player.z) }));
-        setDistInfo(dists.map((d) => ({ name: d.name, color: d.color, m: Math.round(d.m) })));
-        const near = dists.find((d) => d.m < 170);
-        const newLoc = near ? near.name : "MOON — SOUTH SECTOR";
+        const nearO2 = Math.hypot(SITES.o2a.x - player.x, SITES.o2a.z - player.z) < Math.hypot(SITES.o2b.x - player.x, SITES.o2b.z - player.z) ? SITES.o2a : SITES.o2b;
+        const nearBat = Math.hypot(SITES.bata.x - player.x, SITES.bata.z - player.z) < Math.hypot(SITES.batb.x - player.x, SITES.batb.z - player.z) ? SITES.bata : SITES.batb;
+        dynTargets.o2 = { x: nearO2.x, z: nearO2.z };
+        dynTargets.bat = { x: nearBat.x, z: nearBat.z };
+        const rows = [SITES.zeta, SITES.alien, SITES.crash, SITES.captain, SITES.signal, SITES.rim, nearO2, nearBat];
+        setDistInfo(rows.map((s) => ({ name: s.name, color: s.color, m: Math.round(Math.hypot(s.x - player.x, s.z - player.z)) })));
+        const priority = ["o2a", "o2b", "bata", "batb", "captain", "crash", "signal", "zeta", "alien"] as const;
+        let newLoc = "SOUTH POLAR SECTOR";
+        for (const id of priority) {
+          const s = SITES[id];
+          if (Math.hypot(s.x - player.x, s.z - player.z) < s.r) { newLoc = s.name; break; }
+        }
+        if (newLoc === "SOUTH POLAR SECTOR" && Math.hypot(SITES.rim.x - player.x, SITES.rim.z - player.z) < SITES.rim.r) newLoc = SITES.rim.name;
         if (newLoc !== locRef.current) setLocation(newLoc);
       }
-      fpsAcc += dt; fpsN++; if (fpsAcc > 2) { fpsAcc = 0; fpsN = 0; }
 
-      if (composer) composer.render();
-      else renderer.render(scene, camera);
+      composer.render();
     });
 
     const cleanup = () => {
@@ -701,6 +1052,7 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         else if (mat) mat.dispose();
       });
       [moonTex, earthTex, mwTex, glowTex].forEach((t) => t.dispose());
+      composer.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
@@ -710,7 +1062,23 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
     };
     return cleanup;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quality]);
+  }, []);
+
+  const onExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportMsg("Preparing…");
+    try {
+      await runExport((m) => setExportMsg(m));
+      setExportMsg("Downloaded ✓");
+      window.setTimeout(() => setExportMsg(null), 4000);
+    } catch (e) {
+      setExportMsg("Export failed: " + String(e).slice(0, 80));
+      window.setTimeout(() => setExportMsg(null), 6000);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 select-none overflow-hidden bg-black text-white">
@@ -719,20 +1087,37 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
       {/* aerial map labels */}
       <div ref={mapLabelsRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden" />
 
-      {/* map view toggle */}
-      <button
-        data-ui="1"
-        onClick={() => {
-          const v = !aerial;
-          setAerial(v);
-          aerialRef.current = v;
-        }}
-        className={`absolute right-3 top-3 z-20 rounded-lg border px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest backdrop-blur ${
-          aerial ? "border-amber-300/60 bg-amber-400/15 text-amber-100" : "border-cyan-300/40 bg-black/70 text-cyan-100 hover:bg-cyan-400/10"
-        }`}
-      >
-        {aerial ? "CLOSE MAP" : "MAP VIEW"}
-      </button>
+      {/* export + map buttons */}
+      <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-2">
+        <div className="flex gap-2">
+          <button
+            data-ui="1"
+            onClick={onExport}
+            disabled={exporting}
+            className={`rounded-lg border px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest backdrop-blur ${
+              exporting ? "border-white/20 bg-black/60 text-white/50" : "border-emerald-300/50 bg-black/70 text-emerald-100 hover:bg-emerald-400/10"
+            }`}
+          >
+            {exporting ? "PACKING…" : "EXPORT"}
+          </button>
+          <button
+            data-ui="1"
+            onClick={() => {
+              const v = !aerial;
+              setAerial(v);
+              aerialRef.current = v;
+            }}
+            className={`rounded-lg border px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest backdrop-blur ${
+              aerial ? "border-amber-300/60 bg-amber-400/15 text-amber-100" : "border-cyan-300/40 bg-black/70 text-cyan-100 hover:bg-cyan-400/10"
+            }`}
+          >
+            {aerial ? "CLOSE MAP" : "MAP VIEW"}
+          </button>
+        </div>
+        {exportMsg && (
+          <div className="rounded-md border border-emerald-300/30 bg-black/80 px-2.5 py-1 font-mono text-[10px] text-emerald-200 backdrop-blur">{exportMsg}</div>
+        )}
+      </div>
 
       {/* helmet vignette */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_62%,rgba(0,0,6,0.5)_100%)]" />
@@ -749,7 +1134,7 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         </button>
         <div className="rounded-lg border border-white/10 bg-black/60 px-3 py-1.5 backdrop-blur">
           <div className="text-[9px] uppercase tracking-[0.3em] text-white/40">Location</div>
-          <div className="text-sm font-bold tracking-[0.18em]" style={{ color: location.startsWith("ALIEN") ? "#ff4a4a" : "#35e0ff" }}>
+          <div className="text-sm font-bold tracking-[0.18em]" style={{ color: location.startsWith("ALIEN") ? "#ff4a4a" : location.startsWith("SHACKLETON") ? "#d8dce6" : "#35e0ff" }}>
             {location}
           </div>
         </div>
@@ -789,8 +1174,7 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
         data-ui="1"
         onPointerDown={(e) => {
           e.preventDefault();
-          const ev = new KeyboardEvent("keydown", { code: "Space" });
-          window.dispatchEvent(ev);
+          window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space" }));
           window.dispatchEvent(new KeyboardEvent("keyup", { code: "Space" }));
         }}
         className={`absolute bottom-10 right-5 z-20 flex h-16 w-16 items-center justify-center rounded-full border border-cyan-300/50 bg-cyan-400/10 text-xs font-bold tracking-widest text-cyan-100 backdrop-blur active:bg-cyan-400/25 sm:hidden ${aerial ? "hidden" : ""}`}
@@ -800,15 +1184,11 @@ export default function MoonSurface({ quality, onExit, onReady }: Props) {
 
       {/* move joystick visual */}
       <div
-        ref={(el) => {
-          stickRef.current = el;
-        }}
+        ref={(el) => { stickRef.current = el; }}
         className={`pointer-events-none absolute bottom-10 left-6 z-10 h-28 w-28 rounded-full border border-white/20 bg-white/5 opacity-25 sm:hidden ${aerial ? "hidden" : ""}`}
       >
         <div
-          ref={(el) => {
-            stickKnob.current = el;
-          }}
+          ref={(el) => { stickKnob.current = el; }}
           className="absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/40 bg-white/20"
         />
       </div>
