@@ -19,6 +19,7 @@ import uranusTex from "@/assets/tex_uranus.jpg";
 import venusTex from "@/assets/tex_venus.jpg";
 import neptuneTex from "@/assets/tex_neptune.jpg";
 import plutoTex from "@/assets/tex_pluto.jpg";
+import milkywayTex from "@/assets/tex_milkyway.jpg";
 import {
   AU_UNITS,
   EARTH_R,
@@ -594,10 +595,11 @@ export default function SolarScene(props: Props) {
     scene.add(sunLight);
     const uSun = { value: new THREE.Vector3(0, 0, 0) };
 
-    /* ---- stars + nebula + milky way (follow camera so there is no parallax) ---- */
+    /* ---- deep-space background: real ESO Milky Way panorama + layered stars ---- */
     const sky = new THREE.Group();
     scene.add(sky);
     const bstarU = { uTime: { value: 0 }, uPx: { value: pr } };
+    let mwMapTex: THREE.Texture | null = null;
     {
       const tilt = new THREE.Euler(1.05, 0.4, 0);
       const v = new THREE.Vector3();
@@ -614,7 +616,20 @@ export default function SolarScene(props: Props) {
         return SPECTRA[r < 0.18 ? 0 : r < 0.5 ? 1 : r < 0.75 ? 2 : r < 0.92 ? 3 : 4];
       };
 
-      // ---- base layer: dense field incl. Milky Way band ----
+      // ---- real Milky Way panorama sphere (ESO survey, dimmed so planets pop) ----
+      const mwMap = tex(milkywayTex, true);
+      mwMap.colorSpace = THREE.SRGBColorSpace;
+      mwMapTex = mwMap;
+      const skySphere = new THREE.Mesh(
+        new THREE.SphereGeometry(9500, 48, 32),
+        new THREE.MeshBasicMaterial({ map: mwMap, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false, color: 0x8d93a5 })
+      );
+      skySphere.rotation.copy(tilt);
+      skySphere.renderOrder = -3;
+      skySphere.frustumCulled = false;
+      sky.add(skySphere);
+
+      // ---- base layer: dense spectral field for parallax-free depth ----
       const n = q.stars;
       const pos = new Float32Array(n * 3);
       const col = new Float32Array(n * 3);
@@ -625,14 +640,14 @@ export default function SolarScene(props: Props) {
         v.normalize();
         const inBand = i < n * 0.42;
         if (inBand) {
-          // milky way band: squashed gaussian spread around a great circle
+          // concentrate extra stars along the milky way band
           v.y *= 0.06 + Math.random() * 0.1;
           v.normalize().applyEuler(tilt);
         }
         v.multiplyScalar(6000);
         pos.set([v.x, v.y, v.z], i * 3);
         const sp = pickSpectrum();
-        const b = (inBand ? 0.24 : 0.34) + Math.pow(Math.random(), 2.6) * (inBand ? 0.6 : 0.85);
+        const b = (inBand ? 0.26 : 0.36) + Math.pow(Math.random(), 2.6) * (inBand ? 0.65 : 0.9);
         col.set([b * sp[0], b * sp[1], b * sp[2]], i * 3);
         size[i] = (Math.random() < 0.08 ? 3.0 : Math.random() < 0.3 ? 2.2 : 1.5) * (pr > 1.2 ? 1.15 : 1.0);
       }
@@ -646,6 +661,7 @@ export default function SolarScene(props: Props) {
         new THREE.ShaderMaterial({ uniforms: starU, vertexShader: STAR_VERT, fragmentShader: STAR_FRAG, transparent: true, depthWrite: false })
       );
       stars.frustumCulled = false;
+      stars.renderOrder = -2;
       sky.add(stars);
 
       // ---- bright layer: big glowing twinkling stars ----
@@ -675,35 +691,8 @@ export default function SolarScene(props: Props) {
         new THREE.ShaderMaterial({ uniforms: bstarU, vertexShader: BSTAR_VERT, fragmentShader: BSTAR_FRAG, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
       );
       brightStars.frustumCulled = false;
+      brightStars.renderOrder = -1;
       sky.add(brightStars);
-
-      const neb = radialTexture([
-        [0, "rgba(255,255,255,0.9)"],
-        [0.4, "rgba(255,255,255,0.25)"],
-        [1, "rgba(255,255,255,0)"],
-      ]);
-      // milky way glow sprites along the band
-      const mwCols = [0x8a9cff, 0xc99a78, 0x6ab8ff, 0xa77ac9];
-      mwCols.forEach((c, i) => {
-        const m = new THREE.Sprite(
-          new THREE.SpriteMaterial({ map: neb, color: c, transparent: true, opacity: 0.17, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
-        );
-        const a = (i / mwCols.length) * TAU + 0.7;
-        const d = new THREE.Vector3(Math.cos(a), 0.02, Math.sin(a)).applyEuler(tilt).multiplyScalar(5400);
-        m.position.copy(d);
-        m.scale.setScalar(4200 + Math.random() * 1600);
-        sky.add(m);
-      });
-      const nebCols = [0x2a3cff, 0x7a2cff, 0x1a8cff, 0xff4a7a, 0x2affd0];
-      nebCols.forEach((c, i) => {
-        const m = new THREE.Sprite(
-          new THREE.SpriteMaterial({ map: neb, color: c, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
-        );
-        const d = new THREE.Vector3(Math.cos(i * 1.7), (Math.random() - 0.5) * 0.35, Math.sin(i * 1.7)).normalize().applyEuler(tilt).multiplyScalar(5200);
-        m.position.copy(d);
-        m.scale.setScalar(3200 + Math.random() * 1800);
-        sky.add(m);
-      });
     }
 
     /* ---- Sun ---- */
@@ -1478,7 +1467,7 @@ export default function SolarScene(props: Props) {
         if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
         else if (mat) mat.dispose();
       });
-      [dayMap, nightMap, specMap, cloudMap, moonMap, dotTex, glowTex, coreGlowTex].forEach((t) => t?.dispose());
+      [dayMap, nightMap, specMap, cloudMap, moonMap, dotTex, glowTex, coreGlowTex, mwMapTex].forEach((t) => t?.dispose());
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
