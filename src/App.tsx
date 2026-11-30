@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import SolarScene, { type FocusId, type Quality, type Toggles } from "@/game/SolarScene";
+import MoonSurface from "@/game/MoonSurface";
 import { INFO, PLANETS, bodyTelemetry, createSim, simDate, type Telemetry } from "@/game/solarSystem";
 
 interface FocusItem {
@@ -118,6 +119,7 @@ function groupOfFocus(f: FocusId): string | null {
 
 export default function App() {
   const sim = useRef(createSim()).current;
+  const [mode, setMode] = useState<"orbit" | "surface">("orbit");
   const [quality, setQuality] = useState<Quality>(detectQuality);
   const [ready, setReady] = useState(false);
   const [focus, setFocus] = useState<FocusId>("earthmoon");
@@ -229,51 +231,66 @@ export default function App() {
 
   return (
     <div className="fixed inset-0 select-none overflow-hidden bg-black font-sans text-white">
-      <SolarScene
-        quality={quality}
-        focus={focus}
-        speed={speed}
-        paused={paused}
-        toggles={toggles}
-        sim={sim}
-        onTelemetry={onTelemetry}
-        onFocus={onFocus}
-        onReady={onReady}
-      />
+      {mode === "orbit" ? (
+        <SolarScene
+          quality={quality}
+          focus={focus}
+          speed={speed}
+          paused={paused}
+          toggles={toggles}
+          sim={sim}
+          onTelemetry={onTelemetry}
+          onFocus={onFocus}
+          onReady={onReady}
+        />
+      ) : (
+        <MoonSurface quality={quality} onExit={() => setMode("orbit")} onReady={onReady} />
+      )}
 
       {/* vignette */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_55%,rgba(0,0,10,0.55)_100%)]" />
 
       {/* header */}
-      <div className="pointer-events-none absolute left-3 top-3 sm:left-5 sm:top-4">
+      <div className={`pointer-events-none absolute left-3 top-3 sm:left-5 sm:top-4 ${mode === "orbit" ? "" : "hidden"}`}>
         <div className="flex items-center gap-2">
           <div className="h-6 w-6 rounded-md border border-cyan-300/60 bg-cyan-400/10 p-[3px] shadow-[0_0_14px_rgba(34,211,238,0.5)]">
             <div className="h-full w-full rounded-sm bg-gradient-to-br from-cyan-300 to-blue-500" />
           </div>
           <div>
             <div className="text-sm font-bold tracking-[0.3em] text-white">ZETA·LEGACY</div>
-            <div className="text-[9px] uppercase tracking-[0.25em] text-cyan-200/70">Orbital Map · Phase 1 · 2057</div>
+            <div className="text-[9px] uppercase tracking-[0.25em] text-cyan-200/70">
+              {mode === "orbit" ? "Orbital Map · Phase 1 · 2057" : "Surface Ops · Moon Sector"}
+            </div>
           </div>
         </div>
-        <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-white/10 bg-black/50 px-2 py-1 font-mono text-[10px] text-cyan-100/90 backdrop-blur">
-          <span className="text-white/40">DATE</span> {date}
-          <span className="text-white/40">T+</span> {fmt(days, 1)} d
-          {tele && <span className="text-white/30">· {Math.round(tele.fps)} fps</span>}
-        </div>
+        {mode === "orbit" && (
+          <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-white/10 bg-black/50 px-2 py-1 font-mono text-[10px] text-cyan-100/90 backdrop-blur">
+            <span className="text-white/40">DATE</span> {date}
+            <span className="text-white/40">T+</span> {fmt(days, 1)} d
+            {tele && <span className="text-white/30">· {Math.round(tele.fps)} fps</span>}
+          </div>
+        )}
       </div>
 
       {/* top-right buttons */}
       <div className="absolute right-3 top-3 z-20 flex gap-2 sm:right-5 sm:top-4">
-        <Chip active={opts} onClick={() => setOpts((o) => !o)} color="#5cc8ff">
-          ⚙ Options
-        </Chip>
-        <Chip active={panel} onClick={() => setPanel((p) => !p)} color="#5cc8ff">
-          ▤ Data
-        </Chip>
+        {mode === "orbit" && (
+          <>
+            <Chip onClick={() => setMode("surface")} color="#7ee0b0">
+              🌘 Moon Surface
+            </Chip>
+            <Chip active={opts} onClick={() => setOpts((o) => !o)} color="#5cc8ff">
+              ⚙ Options
+            </Chip>
+            <Chip active={panel} onClick={() => setPanel((p) => !p)} color="#5cc8ff">
+              ▤ Data
+            </Chip>
+          </>
+        )}
       </div>
 
       {/* options */}
-      {opts && (
+      {mode === "orbit" && opts && (
         <div className="absolute right-3 top-14 z-20 w-60 rounded-xl border border-white/10 bg-black/75 p-3 backdrop-blur-md sm:right-5">
           <div className="mb-1 text-[10px] uppercase tracking-[0.25em] text-cyan-200/60">Layers</div>
           <Toggle on={toggles.orbits} onClick={() => setToggles((t) => ({ ...t, orbits: !t.orbits }))} label="Orbits" />
@@ -301,7 +318,7 @@ export default function App() {
       )}
 
       {/* info panel */}
-      {panel && (
+      {mode === "orbit" && panel && (
         <div className="absolute inset-x-3 bottom-[11.5rem] z-10 max-h-[42vh] overflow-y-auto rounded-xl border border-white/10 bg-black/70 p-3.5 backdrop-blur-md sm:inset-x-auto sm:right-5 sm:top-16 sm:bottom-[7.2rem] sm:max-h-none sm:w-[330px]">
           <div className="flex items-center gap-2">
             <span className="h-2.5 w-2.5 rounded-full" style={{ background: info?.color, boxShadow: `0 0 10px ${info?.color}` }} />
@@ -336,7 +353,7 @@ export default function App() {
       )}
 
       {/* bottom controls */}
-      <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-1.5 px-3 pb-2 sm:gap-2 sm:pb-4">
+      <div className={`absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-1.5 px-3 pb-2 sm:gap-2 sm:pb-4 ${mode === "orbit" ? "" : "hidden"}`}>
         <div className="flex w-full max-w-full justify-start gap-1.5 overflow-x-auto pb-0.5 sm:justify-center [&::-webkit-scrollbar]:hidden">
           {FOCUS_BTNS.map((g) => (
             <Chip
@@ -387,7 +404,7 @@ export default function App() {
       </div>
 
       {/* loading */}
-      {!ready && (
+      {mode === "orbit" && !ready && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black">
           <div className="mb-4 h-12 w-12 animate-spin rounded-full border-2 border-cyan-300/20 border-t-cyan-300" />
           <div className="text-sm font-bold tracking-[0.35em]">ZETA·LEGACY</div>
