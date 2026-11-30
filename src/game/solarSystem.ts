@@ -202,7 +202,7 @@ export const PLANETS: PlanetDef[] = [
     id: "mercury", name: "MERCURY",
     a: 0.38710, e: 0.20563, inc: 7.005, lan: 48.331, arg: 29.127, m0: 174.796,
     period: 87.969, radius: 0.77, tilt: 0.03, spin: 58.646, kind: "rock", color: "#b8b0a4",
-    colA: 0x8a8580, colB: 0x55504a, colC: 0x38352f,
+    colA: 0x9a938c, colB: 0x5a544e, colC: 0x3a362f,
     type: "Terrestrial planet — smallest",
     stats: [
       ["Mass", "3.301 × 10²³ kg (0.055 ⊕)"],
@@ -223,7 +223,7 @@ export const PLANETS: PlanetDef[] = [
     id: "venus", name: "VENUS",
     a: 0.72333, e: 0.00677, inc: 3.395, lan: 76.680, arg: 54.884, m0: 50.115,
     period: 224.701, radius: 1.9, tilt: 2.6, spin: -243.02, kind: "rock", color: "#e8c47a",
-    colA: 0xd8b06a, colB: 0xb98c4a, colC: 0xf0e2b0, swirl: true,
+    colA: 0xe8c88a, colB: 0xc09858, colC: 0xfaf0cf, swirl: true,
     type: "Terrestrial planet — Earth's evil twin",
     stats: [
       ["Mass", "4.867 × 10²⁴ kg (0.815 ⊕)"],
@@ -256,7 +256,7 @@ export const PLANETS: PlanetDef[] = [
     id: "mars", name: "MARS",
     a: 1.52371, e: 0.09339, inc: 1.850, lan: 49.558, arg: 286.502, m0: 19.373,
     period: 686.980, radius: 1.07, tilt: 25.19, spin: 1.026, kind: "rock", color: "#e07043",
-    colA: 0xb5563a, colB: 0x8a3f28, colC: 0xd98e5f, caps: true,
+    colA: 0xc25a38, colB: 0x8a3a24, colC: 0xe8945c, caps: true,
     type: "Terrestrial planet — Rust world",
     stats: [
       ["Mass", "6.417 × 10²³ kg (0.107 ⊕)"],
@@ -277,7 +277,7 @@ export const PLANETS: PlanetDef[] = [
     id: "jupiter", name: "JUPITER",
     a: 5.20288, e: 0.04839, inc: 1.304, lan: 100.474, arg: 273.867, m0: 20.020,
     period: 4332.59, radius: 11.2, tilt: 3.13, spin: 0.414, kind: "gas", color: "#d2a76a",
-    colA: 0xc9a06d, colB: 0x9c6b3f, colC: 0xe8d5b5, spot: true,
+    colA: 0xd8a573, colB: 0xa3653c, colC: 0xf0e0c0, spot: true,
     type: "Gas giant — System ka badshah",
     stats: [
       ["Mass", "1.898 × 10²⁷ kg (317.8 ⊕)"],
@@ -298,8 +298,8 @@ export const PLANETS: PlanetDef[] = [
     id: "saturn", name: "SATURN",
     a: 9.53667, e: 0.05386, inc: 2.486, lan: 113.665, arg: 339.392, m0: 317.020,
     period: 10759.2, radius: 9.45, tilt: 26.73, spin: 0.444, kind: "gas", color: "#e3c98f",
-    colA: 0xd9bd85, colB: 0xb39258, colC: 0xf2e4bc,
-    ring: { inner: 1.24, outer: 2.27, tint: 0xd8c8a2, alpha: 0.95 },
+    colA: 0xe0c692, colB: 0xb89968, colC: 0xf5e8c8,
+    ring: { inner: 1.2, outer: 2.33, tint: 0xe6d6ae, alpha: 1.0 },
     type: "Gas giant — Ring world",
     stats: [
       ["Mass", "5.683 × 10²⁶ kg (95.2 ⊕)"],
@@ -320,8 +320,8 @@ export const PLANETS: PlanetDef[] = [
     id: "uranus", name: "URANUS",
     a: 19.18916, e: 0.04726, inc: 0.773, lan: 74.006, arg: 96.999, m0: 142.239,
     period: 30688.5, radius: 4.01, tilt: 97.77, spin: -0.718, kind: "ice", color: "#9fd8dc",
-    colA: 0x9fd8dc, colB: 0x6fb2c4, colC: 0xd2f0f2,
-    ring: { inner: 1.65, outer: 2.0, tint: 0x8899a8, alpha: 0.35 },
+    colA: 0xa8dde2, colB: 0x6fb8c8, colC: 0xdaf5f7,
+    ring: { inner: 1.65, outer: 2.0, tint: 0x9fb4c4, alpha: 0.5 },
     type: "Ice giant — Rolling planet",
     stats: [
       ["Mass", "8.681 × 10²⁵ kg (14.5 ⊕)"],
@@ -342,7 +342,7 @@ export const PLANETS: PlanetDef[] = [
     id: "neptune", name: "NEPTUNE",
     a: 30.06992, e: 0.00859, inc: 1.770, lan: 131.784, arg: 276.336, m0: 256.228,
     period: 60182, radius: 3.88, tilt: 28.32, spin: 0.671, kind: "ice", color: "#4f7fe0",
-    colA: 0x3f6fd6, colB: 0x27499e, colC: 0x9fd0f5,
+    colA: 0x4a7ce8, colB: 0x2a4ab8, colC: 0xa8d8ff,
     type: "Ice giant — Wind world",
     stats: [
       ["Mass", "1.024 × 10²⁶ kg (17.1 ⊕)"],
@@ -363,7 +363,7 @@ export const PLANETS: PlanetDef[] = [
     id: "pluto", name: "PLUTO",
     a: 39.48212, e: 0.24883, inc: 17.142, lan: 110.299, arg: 113.834, m0: 14.53,
     period: 90560, radius: 0.42, tilt: 57, spin: -6.387, kind: "dwarf", color: "#cdbba2",
-    colA: 0xb9a58c, colB: 0x84705c, colC: 0xead9bf,
+    colA: 0xc4b0a0, colB: 0x8a7460, colC: 0xecdccc,
     type: "Dwarf planet — Kuiper Belt",
     stats: [
       ["Mass", "1.303 × 10²² kg (0.218% ⊕)"],
