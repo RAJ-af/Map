@@ -13,24 +13,31 @@ import {
   GM_EARTH,
   GM_MOON,
   GM_SUN,
+  MOONS,
   MOON_A,
   MOON_R,
+  PLANETS,
   SUN_R,
   TAU,
   getTelemetry,
+  keplerPos,
+  orbitPoints,
   stepSim,
+  type PlanetDef,
   type SimState,
   type Telemetry,
+  type V3,
 } from "./solarSystem";
 
 export type Quality = "low" | "med" | "high";
-export type FocusId = "overview" | "sun" | "swarm" | "earth" | "earthmoon" | "moon";
+export type FocusId = string;
 export interface Toggles {
   orbits: boolean;
   labels: boolean;
   swarm: boolean;
   energy: boolean;
   zones: boolean;
+  belt: boolean;
 }
 
 interface Props {
@@ -46,19 +53,29 @@ interface Props {
 }
 
 const QUALITY = {
-  low: { seg: 40, sunSeg: 32, stars: 1600, swarm: 520, planes: 12, rings: 2, stations: 4, scan: false, tube: 110, oct: 3, pr: 1, aa: false, clouds: false, std: false },
-  med: { seg: 64, sunSeg: 48, stars: 3800, swarm: 1400, planes: 16, rings: 3, stations: 6, scan: true, tube: 160, oct: 4, pr: 1.5, aa: true, clouds: true, std: true },
-  high: { seg: 96, sunSeg: 64, stars: 7500, swarm: 3200, planes: 20, rings: 4, stations: 8, scan: true, tube: 220, oct: 5, pr: 2, aa: true, clouds: true, std: true },
+  low: { seg: 40, sunSeg: 32, pseg: 24, stars: 1600, swarm: 520, planes: 12, rings: 2, stations: 4, scan: false, tube: 110, belt: 900, kuiper: 500, orbitSeg: 128, oct: 3, pr: 1, aa: false, clouds: false, std: false },
+  med: { seg: 64, sunSeg: 48, pseg: 40, stars: 3800, swarm: 1400, planes: 16, rings: 3, stations: 6, scan: true, tube: 160, belt: 2200, kuiper: 1400, orbitSeg: 200, oct: 4, pr: 1.5, aa: true, clouds: true, std: true },
+  high: { seg: 96, sunSeg: 64, pseg: 64, stars: 7500, swarm: 3200, planes: 20, rings: 4, stations: 8, scan: true, tube: 220, belt: 4200, kuiper: 2800, orbitSeg: 256, oct: 5, pr: 2, aa: true, clouds: true, std: true },
 } as const;
 
-const FOCUS_CFG: Record<FocusId, { dist: number; min: number }> = {
-  overview: { dist: 1050, min: 150 },
+const FOCUS_SPECIAL: Record<string, { dist: number; min: number }> = {
+  overview: { dist: 30000, min: 6000 },
   sun: { dist: 95, min: 32 },
   swarm: { dist: 150, min: 45 },
   earth: { dist: 7.5, min: 2.6 },
   earthmoon: { dist: 48, min: 10 },
   moon: { dist: 2.4, min: 0.85 },
+  belt: { dist: 1500, min: 220 },
 };
+
+function cfgFor(id: FocusId): { dist: number; min: number } {
+  if (FOCUS_SPECIAL[id]) return FOCUS_SPECIAL[id];
+  const p = PLANETS.find((x) => x.id === id);
+  if (p) return { dist: Math.max(p.radius * 8, 3.2), min: Math.max(p.radius * 1.5, 0.35) };
+  const m = MOONS.find((x) => x.id === id);
+  if (m) return { dist: Math.max(m.radius * 9, 1.4), min: Math.max(m.radius * 2, 0.4) };
+  return FOCUS_SPECIAL.overview;
+}
 
 /* ---------------------------------- shaders --------------------------------- */
 
@@ -144,6 +161,7 @@ void main(){
 }
 `;
 
+/* --- Helios array --- */
 const PANEL_VERT = /* glsl */ `
 attribute vec3 aAxis; attribute vec4 aOrbit; attribute float aSeed; uniform float uDays;
 varying vec2 vLocal; varying float vSeed; varying vec3 vW; varying vec3 vNr;
@@ -171,21 +189,18 @@ void main(){
   float grid=step(0.10,abs(fract(vLocal.x*2.5)-0.5))+step(0.10,abs(fract(vLocal.y*2.5)-0.5));
   vec3 col;
   if(gl_FrontFacing){
-    // space-facing side: dark photovoltaic cell with structural frame
     vec3 cell=vec3(0.015,0.045,0.10)*(0.65+0.35*vSeed);
     col=cell*(0.5+0.5*grid);
     col*=0.45+0.35*abs(ndl);
     float fres=pow(1.0-max(dot(N,V),0.0),3.0);
     col+=vec3(0.10,0.34,0.55)*fres*0.6;
   } else {
-    // sun-facing side: gold mirror foil collector
     float foil=0.5+0.5*sin(vLocal.x*6.0+vLocal.y*6.0+vSeed*9.0);
     col=vec3(0.62,0.44,0.14)*(0.7+0.3*foil);
     col*=0.55+0.75*max(ndl,0.0);
     vec3 R=reflect(-L,N);
     col+=vec3(1.0,0.85,0.55)*pow(max(dot(R,V),0.0),24.0)*0.8;
   }
-  // animated cyan edge frame + telemetry core blink
   float blink=0.6+0.4*sin(uTime*2.2+vSeed*43.0);
   col+=vec3(0.16,0.72,1.0)*edge*(0.55+0.45*blink);
   float core=smoothstep(0.18,0.05,length(vLocal));
@@ -194,11 +209,11 @@ void main(){
 }
 `;
 
-const RING_VERT = /* glsl */ `
+const HRING_VERT = /* glsl */ `
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.0); vW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }
 `;
-const RING_FRAG = /* glsl */ `
+const HRING_FRAG = /* glsl */ `
 uniform float uTime; uniform vec3 uCyan; uniform vec3 uGold;
 varying vec2 vUv; varying vec3 vN; varying vec3 vW;
 void main(){
@@ -231,6 +246,124 @@ void main(){
   float edge=smoothstep(50.5,51.4,r)*smoothstep(53.0,52.1,r);
   float alpha=band*edge*0.4;
   gl_FragColor=vec4(vec3(0.25,0.8,1.0)*alpha,alpha);
+}
+`;
+
+/* --- planets --- */
+const PLANET_VERT = /* glsl */ `
+varying vec3 vP; varying vec3 vNW; varying vec3 vPW;
+void main(){
+  vP=normalize(position);
+  vNW=normalize(mat3(modelMatrix)*normal);
+  vec4 wp=modelMatrix*vec4(position,1.0); vPW=wp.xyz;
+  gl_Position=projectionMatrix*viewMatrix*wp;
+}
+`;
+const PLANET_FRAG = /* glsl */ `
+uniform vec3 uSun; uniform float uTime; uniform vec3 uA; uniform vec3 uB; uniform vec3 uC;
+uniform float uSeed; uniform float uKind; uniform float uSpot; uniform float uCaps; uniform float uSwirl; uniform vec3 uRim;
+varying vec3 vP; varying vec3 vNW; varying vec3 vPW;
+${NOISE_GLSL}
+void main(){
+  vec3 p = normalize(vP);
+  float lat = asin(clamp(p.y,-1.0,1.0));
+  float lon = atan(p.z, p.x);
+  vec3 N = normalize(vNW);
+  vec3 L = normalize(uSun - vPW);
+  vec3 V = normalize(cameraPosition - vPW);
+  float ndl = dot(N,L);
+  float lit = smoothstep(-0.08, 0.25, ndl);
+  vec3 col = uA;
+  if(uKind < 0.5){ // rocky
+    float m = fbm(p*5.0 + uSeed*7.0);
+    col = mix(uA, uB, smoothstep(0.25, 0.75, m));
+    col = mix(col, uC, smoothstep(0.66, 0.9, fbm(p*9.0 + uSeed*13.0))*0.7);
+    float crat = smoothstep(0.7, 0.95, noise(p*14.0 + uSeed));
+    col *= 1.0 - crat*0.35;
+  } else if(uKind < 1.5){ // gas bands
+    float warp = fbm(p*4.0 + vec3(0.0, uTime*0.004, 0.0))*1.6;
+    float band = sin(lat*22.0 + warp*2.2 + uSeed);
+    float band2 = sin(lat*47.0 - warp*1.3);
+    col = mix(uA, uB, 0.5+0.5*band);
+    col = mix(col, uC, clamp(band2*0.5+0.5, 0.0, 1.0)*0.45);
+  } else if(uKind < 2.5){ // ice giant
+    float band = sin(lat*14.0 + fbm(p*3.0 + uSeed)*1.2);
+    col = mix(uA, uB, 0.55+0.35*band);
+    col = mix(col, uC, smoothstep(0.6, 0.95, fbm(p*6.0 + uSeed*3.0))*0.3);
+  } else { // dwarf
+    float m = fbm(p*4.0 + uSeed*5.0);
+    col = mix(uA, uB, m);
+    col = mix(col, uC, smoothstep(0.55, 0.8, fbm(p*7.0 - uSeed))*0.6);
+  }
+  if(uSwirl > 0.5){ // venus cloud deck
+    float sw = fbm(p*3.0 + vec3(uTime*0.008, 0.0, 0.0) + fbm(p*4.0)*1.6);
+    col = mix(uA*0.75, uC, 0.3+0.7*sw);
+  }
+  if(uSpot > 0.5){ // great red spot
+    vec2 sp = vec2(1.9, -0.38);
+    vec2 d = vec2(atan(sin(lon-sp.x), cos(lon-sp.x))*cos(lat), lat-sp.y);
+    float s = smoothstep(0.30, 0.12, length(d*vec2(1.0, 2.2)));
+    col = mix(col, vec3(0.72,0.25,0.12), s*0.85);
+  }
+  if(uCaps > 0.5){ // polar ice caps
+    float cap = smoothstep(0.78, 0.9, abs(p.y) + fbm(p*6.0)*0.06);
+    col = mix(col, vec3(0.93,0.94,0.96), cap);
+  }
+  col *= 0.03 + 1.05*max(ndl, 0.0);
+  float fres = pow(1.0 - max(dot(N,V),0.0), 2.8);
+  col += uRim * fres * (0.25 + 0.75*lit);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const SATRING_VERT = /* glsl */ `
+varying vec2 vP; varying vec3 vNW; varying vec3 vPW;
+void main(){ vP=position.xy; vNW=normalize(mat3(modelMatrix)*normal); vec4 wp=modelMatrix*vec4(position,1.0); vPW=wp.xyz; gl_Position=projectionMatrix*viewMatrix*wp; }
+`;
+const SATRING_FRAG = /* glsl */ `
+uniform vec3 uSun; uniform float uInner; uniform float uOuter; uniform float uSeed; uniform float uAlpha; uniform vec3 uTint;
+varying vec2 vP; varying vec3 vNW; varying vec3 vPW;
+${NOISE_GLSL}
+void main(){
+  float r = length(vP);
+  float f = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
+  float bands = 0.45 + 0.55*noise(vec3(f*64.0, uSeed, 1.0));
+  bands *= 0.7 + 0.6*noise(vec3(f*18.0, uSeed+4.0, 2.0));
+  float gap = smoothstep(0.016, 0.0, abs(f - 0.68));
+  float edge = smoothstep(0.0, 0.05, f) * smoothstep(1.0, 0.93, f);
+  float alpha = (0.3 + 0.7*bands) * (1.0 - gap*0.92) * edge * uAlpha;
+  vec3 N = normalize(vNW);
+  vec3 L = normalize(uSun - vPW);
+  float bright = 0.3 + 0.75*abs(dot(N, L));
+  vec3 col = uTint * (0.65 + 0.6*bands) * bright;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+/* --- belts --- */
+const BELT_VERT = /* glsl */ `
+attribute vec4 aOrbit; attribute float aSeed;
+uniform float uDays; uniform float uPx;
+varying float vSeed;
+void main(){
+  float ang = aOrbit.x + uDays*aOrbit.z;
+  float y = aOrbit.w * sin(ang + aSeed*6.28318);
+  vec3 p = vec3(cos(ang)*aOrbit.y, y, -sin(ang)*aOrbit.y);
+  vSeed = aSeed;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  gl_PointSize = uPx;
+}
+`;
+const BELT_FRAG = /* glsl */ `
+uniform vec3 uTintA; uniform vec3 uTintB;
+varying float vSeed;
+void main(){
+  vec2 c = gl_PointCoord - 0.5;
+  float d = length(c);
+  if (d > 0.5) discard;
+  float a = smoothstep(0.5, 0.18, d);
+  vec3 col = mix(uTintA, uTintB, vSeed);
+  gl_FragColor = vec4(col, a*0.9);
 }
 `;
 
@@ -287,14 +420,14 @@ export default function SolarScene(props: Props) {
     mount.insertBefore(renderer.domElement, mount.firstChild);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 14000);
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 400000);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.enablePan = false;
     controls.rotateSpeed = 0.7;
     controls.zoomSpeed = 0.9;
-    controls.maxDistance = 2400;
+    controls.maxDistance = 90000;
 
     let W = 1;
     let Hh = 1;
@@ -421,7 +554,6 @@ export default function SolarScene(props: Props) {
       { t: 1.02, p: 1.05, r: 51.5 },
     ];
     {
-      // --- mirror-collector panels (3 orbital bands between the rings) ---
       const planes = q.planes;
       const per = Math.floor(q.swarm / planes);
       const count = per * planes;
@@ -441,7 +573,6 @@ export default function SolarScene(props: Props) {
         const axis = new THREE.Vector3(Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)).normalize();
         const radius = 36 + (p % 3) * 6.0;
         const omega = Math.sqrt(GM_SUN / radius ** 3);
-        // rail ring for this plane (faint orbit guide)
         const ref = Math.abs(axis.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
         const u = new THREE.Vector3().crossVectors(axis, ref).normalize();
         const v = new THREE.Vector3().crossVectors(axis, u);
@@ -478,8 +609,7 @@ export default function SolarScene(props: Props) {
       railLines.name = "rails";
       swarmGroup.add(railLines);
 
-      // --- megastructure collector rings (torus rails with running lights) ---
-      const ringMat = new THREE.ShaderMaterial({ uniforms: ringUniforms, vertexShader: RING_VERT, fragmentShader: RING_FRAG });
+      const ringMat = new THREE.ShaderMaterial({ uniforms: ringUniforms, vertexShader: HRING_VERT, fragmentShader: HRING_FRAG });
       for (let i = 0; i < q.rings; i++) {
         const d = RING_DEFS[i];
         const axis = new THREE.Vector3(Math.sin(d.t) * Math.cos(d.p), Math.cos(d.t), Math.sin(d.t) * Math.sin(d.p)).normalize();
@@ -489,7 +619,6 @@ export default function SolarScene(props: Props) {
         swarmGroup.add(m);
       }
 
-      // --- relay stations gliding along the equatorial ring ---
       const axis0 = new THREE.Vector3(Math.sin(RING_DEFS[0].t) * Math.cos(RING_DEFS[0].p), Math.cos(RING_DEFS[0].t), Math.sin(RING_DEFS[0].t) * Math.sin(RING_DEFS[0].p)).normalize();
       stationGroup = new THREE.Group();
       stationGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis0);
@@ -526,7 +655,6 @@ export default function SolarScene(props: Props) {
         stationGroup.add(core, halo, spr);
       }
 
-      // --- energy transmitter spike (fires the power beam to Earth) ---
       txGroup = new THREE.Group();
       const txAngle = Math.PI / q.stations + 0.35;
       txGroup.position.set(Math.cos(txAngle) * (stationR + 3.2), 0, Math.sin(txAngle) * (stationR + 3.2));
@@ -535,7 +663,7 @@ export default function SolarScene(props: Props) {
         ? new THREE.MeshStandardMaterial({ color: 0x2a3a52, metalness: 0.85, roughness: 0.35 })
         : new THREE.MeshBasicMaterial({ color: 0x1a2a40 });
       const cone = new THREE.Mesh(new THREE.ConeGeometry(0.85, 3.6, 6), bodyMat);
-      cone.rotation.x = -Math.PI / 2; // apex points away from the sun
+      cone.rotation.x = -Math.PI / 2;
       cone.position.z = -1.8;
       const baseRing = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.1, 6, 32), bodyMat);
       baseRing.position.z = -0.4;
@@ -549,7 +677,6 @@ export default function SolarScene(props: Props) {
       txGroup.add(cone, baseRing, txTip, tipGlow);
       stationGroup.add(txGroup);
 
-      // --- holographic sensor sweep ring ---
       if (q.scan) {
         const scanAxis = new THREE.Vector3(Math.sin(0.3) * Math.cos(1.3), Math.cos(0.3), Math.sin(0.3) * Math.sin(1.3)).normalize();
         const scan = new THREE.Mesh(
@@ -569,7 +696,89 @@ export default function SolarScene(props: Props) {
       }
     }
 
-    /* ---- Earth ---- */
+    /* ---- planets (Kepler orbits) ---- */
+    const orbitGroup = new THREE.Group();
+    scene.add(orbitGroup);
+    interface MoonObj { def: (typeof MOONS)[number]; mesh: THREE.Mesh; phase: number }
+    interface PlanetObj { def: PlanetDef; group: THREE.Group; mesh: THREE.Mesh; moons: MoonObj[] }
+    const planetObjs: PlanetObj[] = [];
+    const moonObjs: MoonObj[] = [];
+    const planetById = new Map<string, PlanetObj>();
+    const moonById = new Map<string, MoonObj>();
+    for (const def of PLANETS) {
+      // orbit guide line
+      const pts = orbitPoints(def, q.orbitSeg);
+      const og = new THREE.BufferGeometry();
+      og.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      const op = def.kind === "dwarf" ? 0.32 : def.kind === "earth-special" ? 0.75 : 0.45;
+      orbitGroup.add(new THREE.LineLoop(og, new THREE.LineBasicMaterial({ color: new THREE.Color(def.color), transparent: true, opacity: op, depthWrite: false })));
+      if (def.kind === "earth-special") continue; // Earth mesh handled by the N-body section
+
+      const group = new THREE.Group();
+      scene.add(group);
+      const tiltG = new THREE.Group();
+      tiltG.rotation.z = -(def.tilt * Math.PI) / 180;
+      group.add(tiltG);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uSun,
+          uTime: { value: 0 },
+          uA: { value: new THREE.Color(def.colA) },
+          uB: { value: new THREE.Color(def.colB) },
+          uC: { value: new THREE.Color(def.colC) },
+          uSeed: { value: (Math.abs(def.a * 137.5)) % 10 },
+          uKind: { value: def.kind === "rock" ? 0 : def.kind === "gas" ? 1 : def.kind === "ice" ? 2 : 3 },
+          uSpot: { value: def.spot ? 1 : 0 },
+          uCaps: { value: def.caps ? 1 : 0 },
+          uSwirl: { value: def.swirl ? 1 : 0 },
+          uRim: { value: new THREE.Color(def.colC).multiplyScalar(def.kind === "gas" ? 0.22 : def.id === "venus" ? 0.85 : 0.4) },
+        },
+        vertexShader: PLANET_VERT,
+        fragmentShader: `#define OCT ${q.oct}\n${PLANET_FRAG}`,
+      });
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(def.radius, q.pseg, q.pseg), mat);
+      tiltG.add(mesh);
+      const po: PlanetObj = { def, group, mesh, moons: [] };
+      planetObjs.push(po);
+      planetById.set(def.id, po);
+
+      if (def.ring) {
+        const ringGeo = new THREE.RingGeometry(def.ring.inner * def.radius, def.ring.outer * def.radius, 96, 1);
+        const ringMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uSun,
+            uInner: { value: def.ring.inner * def.radius },
+            uOuter: { value: def.ring.outer * def.radius },
+            uSeed: { value: def.id === "saturn" ? 3.7 : 8.1 },
+            uAlpha: { value: def.ring.alpha },
+            uTint: { value: new THREE.Color(def.ring.tint) },
+          },
+          vertexShader: SATRING_VERT,
+          fragmentShader: `#define OCT 4\n${SATRING_FRAG}`,
+          transparent: true,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.rotation.x = -Math.PI / 2;
+        tiltG.add(ring);
+      }
+    }
+    for (const mdef of MOONS) {
+      const parent = planetById.get(mdef.parent);
+      if (!parent) continue;
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(mdef.radius, Math.max(16, q.pseg - 8), Math.max(12, q.pseg - 12)),
+        q.std ? new THREE.MeshStandardMaterial({ color: mdef.color, roughness: 0.95, metalness: 0 }) : new THREE.MeshLambertMaterial({ color: mdef.color })
+      );
+      parent.group.add(mesh);
+      const mo: MoonObj = { def: mdef, mesh, phase: (Math.abs(mdef.dist * 77.7) % TAU) };
+      parent.moons.push(mo);
+      moonObjs.push(mo);
+      moonById.set(mdef.id, mo);
+    }
+
+    /* ---- Earth (N-body) ---- */
     const earthGroup = new THREE.Group();
     scene.add(earthGroup);
     const earthTilt = new THREE.Group();
@@ -605,7 +814,7 @@ export default function SolarScene(props: Props) {
     });
     earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.085, 48, 48), atmoMat));
 
-    /* ---- Moon ---- */
+    /* ---- Moon (N-body) ---- */
     const moonGroup = new THREE.Group();
     scene.add(moonGroup);
     const moonMat = q.std
@@ -626,57 +835,7 @@ export default function SolarScene(props: Props) {
     const crashPin = mkPin(moon, -86, 20, MOON_R * 1.002, 0.012, 0xff5a4a);
     const signalPin = mkPin(moon, 14, 158, MOON_R * 1.002, 0.012, 0xffc94a);
 
-    /* ---- orbit guides ---- */
-    const guides = new THREE.Group();
-    scene.add(guides);
-    {
-      const ring = (r: number, c: number, o: number) => {
-        const g = new THREE.BufferGeometry();
-        g.setAttribute("position", new THREE.Float32BufferAttribute(circlePts(r, 200), 3));
-        const l = new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false }));
-        return l;
-      };
-      for (let r = 100; r <= 700; r += 100) if (r !== 400) guides.add(ring(r, 0x1d4469, 0.35));
-      // real Earth orbit ellipse (a = 400, e = 0.0167), perihelion on +X
-      const pts: number[] = [];
-      const a = AU_UNITS;
-      const e = 0.0167;
-      for (let i = 0; i < 360; i++) {
-        const nu = (i / 360) * TAU;
-        const r = (a * (1 - e * e)) / (1 + e * Math.cos(nu));
-        pts.push(r * Math.cos(nu), 0, -r * Math.sin(nu));
-      }
-      const og = new THREE.BufferGeometry();
-      og.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      guides.add(new THREE.LineLoop(og, new THREE.LineBasicMaterial({ color: 0x3fa9ff, transparent: true, opacity: 0.75 })));
-      // radial spokes
-      const sp: number[] = [];
-      for (let i = 0; i < 12; i++) {
-        const t = (i / 12) * TAU;
-        sp.push(Math.cos(t) * 90, 0, Math.sin(t) * 90, Math.cos(t) * 700, 0, Math.sin(t) * 700);
-      }
-      const sg = new THREE.BufferGeometry();
-      sg.setAttribute("position", new THREE.Float32BufferAttribute(sp, 3));
-      guides.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0x1d4469, transparent: true, opacity: 0.25 })));
-    }
-
-    // moon trail (relative to Earth)
-    const TR = 70;
-    const trailGeo = new THREE.BufferGeometry();
-    const trailPos = new Float32Array(TR * 3);
-    const trailCol = new Float32Array(TR * 3);
-    trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
-    trailGeo.setAttribute("color", new THREE.BufferAttribute(trailCol, 3));
-    const trail = new THREE.Line(
-      trailGeo,
-      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
-    );
-    trail.frustumCulled = false;
-    const trailGroup = new THREE.Group();
-    trailGroup.add(trail);
-    scene.add(trailGroup);
-
-    // gravity zones (spheres of influence)
+    /* ---- gravity zones (spheres of influence) ---- */
     const zones = new THREE.Group();
     scene.add(zones);
     const earthZone = new THREE.Group();
@@ -699,7 +858,58 @@ export default function SolarScene(props: Props) {
       zones.add(earthZone, moonZone);
     }
 
-    // energy link particles Sun -> Earth
+    /* ---- asteroid + kuiper belts ---- */
+    const beltGroup = new THREE.Group();
+    scene.add(beltGroup);
+    const beltUniformsList: { uDays: { value: number } }[] = [];
+    const mkBelt = (count: number, rMin: number, rMax: number, inclAmp: number, tintA: number, tintB: number, px: number, opacityMul: number) => {
+      const aOrbit = new Float32Array(count * 4);
+      const aSeed = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        // slightly denser towards the middle of the belt
+        const f = Math.random() * 0.5 + Math.random() * 0.5;
+        const r = rMin + f * (rMax - rMin);
+        const omega = Math.sqrt(GM_SUN / (r * r * r));
+        aOrbit.set([Math.random() * TAU, r, omega, inclAmp * (Math.random() - 0.5) * 2], i * 4);
+        aSeed[i] = Math.random();
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+      g.setAttribute("aOrbit", new THREE.BufferAttribute(aOrbit, 4));
+      g.setAttribute("aSeed", new THREE.BufferAttribute(aSeed, 1));
+      const uni = { uDays: { value: 0 }, uPx: { value: px * pr }, uTintA: { value: new THREE.Color(tintA) }, uTintB: { value: new THREE.Color(tintB) }, uFade: { value: opacityMul } };
+      beltUniformsList.push(uni);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: uni,
+        vertexShader: BELT_VERT,
+        fragmentShader: BELT_FRAG,
+        transparent: true,
+        depthWrite: false,
+      });
+      const pts = new THREE.Points(g, mat);
+      pts.frustumCulled = false;
+      beltGroup.add(pts);
+    };
+    mkBelt(q.belt, 2.05 * AU_UNITS, 3.35 * AU_UNITS, 0.13, 0x6b5f50, 0x9a8c78, 2.2, 1);
+    mkBelt(q.kuiper, 30 * AU_UNITS, 48 * AU_UNITS, 0.28, 0x5c6e80, 0x8fa4b8, 2.0, 0.6);
+
+    /* ---- moon trail ---- */
+    const TR = 70;
+    const trailGeo = new THREE.BufferGeometry();
+    const trailPos = new Float32Array(TR * 3);
+    const trailCol = new Float32Array(TR * 3);
+    trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPos, 3));
+    trailGeo.setAttribute("color", new THREE.BufferAttribute(trailCol, 3));
+    const trail = new THREE.Line(
+      trailGeo,
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    trail.frustumCulled = false;
+    const trailGroup = new THREE.Group();
+    trailGroup.add(trail);
+    scene.add(trailGroup);
+
+    /* ---- energy link particles relay -> Earth ---- */
     const EN = 70;
     const enGeo = new THREE.BufferGeometry();
     const enPos = new Float32Array(EN * 3);
@@ -766,6 +976,18 @@ export default function SolarScene(props: Props) {
     addLabel("ZETA HQ", "", "#35e0ff", { obj: hqPin, kind: "pin", body: earth, maxDist: 16 });
     addLabel("CRASH ZONE", "S.POLE", "#ff5a4a", { obj: crashPin, kind: "pin", body: moon, maxDist: 6 });
     addLabel("SIGNAL ORIGIN", "FAR SIDE", "#ffc94a", { obj: signalPin, kind: "pin", body: moon, maxDist: 6 });
+    for (const po of planetObjs) {
+      addLabel(po.def.name, po.def.kind === "dwarf" ? "DWARF" : "", po.def.color, { obj: po.group, kind: "body", radius: po.def.radius, focus: po.def.id });
+      for (const mo of po.moons) {
+        addLabel(mo.def.name, "", "#" + mo.def.color.toString(16).padStart(6, "0"), {
+          obj: mo.mesh,
+          kind: "body",
+          radius: mo.def.radius,
+          maxDist: mo.def.dist * 30,
+          focus: mo.def.id,
+        });
+      }
+    }
 
     /* ---- camera focus ---- */
     const sim = propsRef.current.sim;
@@ -773,11 +995,17 @@ export default function SolarScene(props: Props) {
     let transition = 0;
     const focusPos = new THREE.Vector3();
     const tmp = new THREE.Vector3();
+    const tmpV3: V3 = [0, 0, 0];
+    const earthMoonMid = new THREE.Vector3();
     const getFocus = (f: FocusId, out: THREE.Vector3) => {
+      const mo = moonById.get(f);
+      if (mo) return mo.mesh.getWorldPosition(out);
+      const po = planetById.get(f);
+      if (po) return po.group.getWorldPosition(out);
       switch (f) {
         case "earth": return out.copy(earthGroup.position);
         case "moon": return out.copy(moonGroup.position);
-        case "earthmoon": return out.copy(earthGroup.position).lerp(moonGroup.position, 0.5);
+        case "earthmoon": return earthMoonMid.copy(earthGroup.position).lerp(moonGroup.position, 0.5);
         default: return out.set(0, 0, 0);
       }
     };
@@ -793,10 +1021,19 @@ export default function SolarScene(props: Props) {
       trailGroup.position.copy(earthGroup.position);
       earthZone.position.copy(earthGroup.position);
       moonZone.position.copy(moonGroup.position);
+      for (const po of planetObjs) {
+        keplerPos(po.def, days, tmpV3);
+        po.group.position.set(tmpV3[0], tmpV3[1], tmpV3[2]);
+        if (po.def.kind !== "earth-special") po.mesh.rotation.y = (days * TAU) / po.def.spin;
+        for (const mo of po.moons) {
+          const a = mo.phase + (TAU * days) / mo.def.period;
+          mo.mesh.position.set(Math.cos(a) * mo.def.dist, 0, -Math.sin(a) * mo.def.dist);
+        }
+      }
     };
     updateBodies();
     {
-      const cfg = FOCUS_CFG[curFocus];
+      const cfg = cfgFor(curFocus);
       getFocus(curFocus, focusPos);
       controls.target.copy(focusPos);
       camera.position.copy(focusPos).add(new THREE.Vector3(0.35, 0.28, 1).normalize().multiplyScalar(cfg.dist));
@@ -833,11 +1070,16 @@ export default function SolarScene(props: Props) {
       swarmUniforms.uTime.value = secs;
       ringUniforms.uTime.value = secs;
       for (let i = 0; i < stationGlows.length; i++) stationGlows[i].opacity = 0.6 + 0.3 * Math.sin(secs * 2.1 + i * 1.7);
+      for (const u of beltUniformsList) u.uDays.value = sim.t;
+      for (const po of planetObjs) {
+        (po.mesh.material as THREE.ShaderMaterial).uniforms.uTime.value = secs;
+      }
 
       // visibility toggles
-      guides.visible = P.toggles.orbits;
+      orbitGroup.visible = P.toggles.orbits;
       trailGroup.visible = P.toggles.orbits;
       swarmGroup.visible = P.toggles.swarm;
+      beltGroup.visible = P.toggles.belt;
       const rails = swarmGroup.getObjectByName("rails");
       if (rails) rails.visible = P.toggles.orbits;
       zones.visible = P.toggles.zones;
@@ -855,7 +1097,6 @@ export default function SolarScene(props: Props) {
           trailCol[i * 3 + 1] = 0.7 * f;
           trailCol[i * 3 + 2] = 1.0 * f;
         }
-        // end of the trail connects to the Moon's live position
         trailPos.set([moonGroup.position.x - earthGroup.position.x, moonGroup.position.y - earthGroup.position.y, moonGroup.position.z - earthGroup.position.z], Math.min(n, TR - 1) * 3);
         trailCol.set([0.5, 0.75, 1], Math.min(n, TR - 1) * 3);
         trailGeo.setDrawRange(0, Math.min(n + 1, TR));
@@ -876,6 +1117,7 @@ export default function SolarScene(props: Props) {
         const ex = earthGroup.position.x - nv.x * EARTH_R * 1.25;
         const ey = earthGroup.position.y - nv.y * EARTH_R * 1.25;
         const ez = earthGroup.position.z - nv.z * EARTH_R * 1.25;
+        nv.copy(earthGroup.position).normalize();
         for (let i = 0; i < EN; i++) {
           const f = (i / EN + secs * 0.1) % 1;
           enPos[i * 3] = sx + (ex - sx) * f;
@@ -896,7 +1138,7 @@ export default function SolarScene(props: Props) {
       if (P.focus !== curFocus) {
         curFocus = P.focus;
         transition = 1.6;
-        controls.minDistance = FOCUS_CFG[curFocus].min;
+        controls.minDistance = cfgFor(curFocus).min;
       }
       getFocus(curFocus, focusPos);
       tmp.copy(focusPos).sub(controls.target);
@@ -908,7 +1150,7 @@ export default function SolarScene(props: Props) {
         camera.position.add(tmp);
         const off = camera.position.clone().sub(controls.target);
         const L = off.length();
-        off.setLength(L + (FOCUS_CFG[curFocus].dist - L) * k * 0.8);
+        off.setLength(L + (cfgFor(curFocus).dist - L) * k * 0.8);
         camera.position.copy(controls.target).add(off);
       } else {
         controls.target.add(tmp);
@@ -918,7 +1160,6 @@ export default function SolarScene(props: Props) {
       sky.position.copy(camera.position);
 
       // labels
-      const tanH = tanHalf;
       for (const l of labels) {
         let hidden = !P.toggles.labels;
         l.obj.getWorldPosition(wp);
@@ -931,15 +1172,19 @@ export default function SolarScene(props: Props) {
             nv.copy(wp).sub(wb).normalize();
             pv.copy(camera.position).sub(wp).normalize();
             if (nv.dot(pv) < 0.1 || dist > l.maxDist) hidden = true;
+          } else if (dist > l.maxDist) {
+            hidden = true;
           }
-          pv.copy(wp).project(camera);
-          if (pv.z > 1 || Math.abs(pv.x) > 1.15 || Math.abs(pv.y) > 1.15) hidden = true;
-          px = (pv.x * 0.5 + 0.5) * W;
-          py = (-pv.y * 0.5 + 0.5) * Hh;
-          if (l.kind === "body") {
-            const rPx = (l.radius / (dist * tanH)) * Hh * 0.5;
-            if (rPx > Hh * 0.42) hidden = true;
-            py -= rPx + 8;
+          if (!hidden) {
+            pv.copy(wp).project(camera);
+            if (pv.z > 1 || Math.abs(pv.x) > 1.15 || Math.abs(pv.y) > 1.15) hidden = true;
+            px = (pv.x * 0.5 + 0.5) * W;
+            py = (-pv.y * 0.5 + 0.5) * Hh;
+            if (l.kind === "body") {
+              const rPx = (l.radius / (dist * tanHalf)) * Hh * 0.5;
+              if (rPx > Hh * 0.42) hidden = true;
+              py -= rPx + 8;
+            }
           }
         }
         if (hidden) {
