@@ -244,7 +244,7 @@ export default function App() {
           onReady={onReady}
         />
       ) : (
-        <MoonSurface quality={quality} onExit={() => setMode("orbit")} onReady={onReady} />
+        <MoonSurface quality="high" onExit={() => setMode("orbit")} onReady={onReady} />
       )}
 
       {/* vignette */}
